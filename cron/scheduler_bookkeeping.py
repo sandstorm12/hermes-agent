@@ -93,6 +93,12 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
     # A successful run with nothing to deliver is a silent tick ([SILENT], no_change, an
     # empty/gated script); the desktop tray must not announce it as a result.
     mark_kwargs["silent"] = bool(d.success and not d.should_deliver)
+    if getattr(d, "loop_done", False):
+        # Loop mode (cron/loop_mode.py): the final response carried [DONE] — end the chain.
+        mark_kwargs["loop_done"] = True
+    if job.get("_run_session_id"):
+        # The fire's session id: a continuing loop chain stores it as loop_session_id.
+        mark_kwargs["run_session_id"] = job["_run_session_id"]
     if d.blocked_config:
         mark_kwargs["status"] = "blocked_config"
     # A run that removed its own record has nothing left to mark; the delivery above is its result.

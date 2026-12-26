@@ -2891,6 +2891,8 @@ class _RunDelivery:
     incident_acked: bool = False
     failure_incident_id: Optional[str] = None
     side_effect_ownership_lost: bool = False
+    # Loop mode (cron/loop_mode.py): the final response carried the [DONE] marker — end the chain.
+    loop_done: bool = False
 
 
 def _save_compose_deliver(
@@ -2900,6 +2902,9 @@ def _save_compose_deliver(
     """Save output, compose the notice and deliver it (both side effects run under the fire-claim
     fence; a lost claim raises ``_FireClaimLostDuringSideEffect`` for the caller)."""
     job = d.job
+    if job.get("loop"):
+        from cron.loop_mode import has_done_marker
+        d.loop_done = has_done_marker(final_response)
     with fence.side_effect_fence() as owns_output:
         if not owns_output:
             raise _FireClaimLostDuringSideEffect

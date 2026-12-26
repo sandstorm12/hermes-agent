@@ -147,6 +147,13 @@ def _create(authority, actor, params):
     policy = build_policy(launch, config, private_secrets=private)
     policy = replace(policy, source='cron', platform='cron', model=_load_cron_job_config(job, jid, job.get('name') or jid).model,
                      request_json=json.dumps({'cron_job': job, 'extra_prompt': extra, 'request_id': request_id}))
+    loop_sid = job.get('loop_session_id') if job.get('loop') else None
+    if isinstance(loop_sid, str) and loop_sid and authority_persistence(authority).sessions.get(loop_sid) is not None:
+        # Loop-mode iteration (cron/loop_mode.py): continue in the chain's ONE session. The policy is
+        # rebuilt for THIS request (its request_id), so refuses_input accepts this fire's row; the
+        # submit path commits it as the session's next policy generation off the owner loop.
+        policy = bind_launch_key(authority, loop_sid, policy, None, config_secrets=private)
+        return {'loop_session_id': loop_sid, 'policy': asdict(policy), 'request_id': request_id}, request_id
     policy = bind_launch_key(authority, sid, policy, None, config_secrets=private)
     from gateway.session_local_recovery import local_source
     source = local_source(authority, sid, actor.subject)
@@ -156,6 +163,18 @@ def _create(authority, actor, params):
     # The staged creation receipt: ``operation('submit')`` commits it off the owner loop.
     return {'profile_id': authority.profile_id, 'principal_id': actor.subject, 'request_id': request_id,
             'session_id': sid, 'route': route, 'entry': entry.to_dict(), 'policy': asdict(policy)}, request_id
+
+
+def _commit_loop_policy(authority, plan):
+    """Off the owner loop: the loop session's stored policy becomes this iteration's (CAS on the
+    stored policy and the session's policy generation, as a config refresh does)."""
+    from gateway.session_persistence import authority_persistence
+    store = authority_persistence(authority)
+    sid = plan['loop_session_id']
+    generation = store.sessions.get(sid).runtime_generation
+    old = store.bindings.receipt(sid).policy
+    return store.runtime.commit_refreshed_policy(authority.epoch, session_id=sid, old=old,
+                                                  new=plan['policy'], generation=generation)
 
 
 # What a message typed into a scheduled job's session settles with (see ``execute``); its text is
@@ -187,6 +206,19 @@ async def operation(authority, name, params, actor=None):
         rows = await asyncio.to_thread(authority_persistence(authority).admissions.list, session_id=sid, pending_only=False)
         from gateway.owner_identity import same_owner
         row = next((r for r in rows if r.request_id == request_id and same_owner(r.principal_id, actor.subject)), None)
+        if row is None:
+            # Loop mode (cron/loop_mode.py): a chain iteration's row lives under the job's stored
+            # loop_session_id, not the sid its own request id derives.
+            from cron.jobs import get_job
+            stored = get_job(params['job_id'])
+            loop_sid = stored.get('loop_session_id') if stored and stored.get('loop') else None
+            if isinstance(loop_sid, str) and loop_sid and await asyncio.to_thread(
+                    authority_persistence(authority).sessions.get, loop_sid) is not None:
+                matches = await asyncio.to_thread(authority_persistence(authority).admissions.match,
+                                                  request_id=request_id, session_id=loop_sid)
+                row = next((r for r in matches if same_owner(r.principal_id, actor.subject)), None)
+                if row is not None:
+                    sid = loop_sid
         if row is None:
             # ``consumes_prepared``: this owner reads gate output a firer forwards on the admission
             # journal (cron/scheduler_pregate.py) AND sees that firer's journal: it echoes the
@@ -221,12 +253,18 @@ async def operation(authority, name, params, actor=None):
         from functools import partial
         from gateway.session_runtime_workers import tracked_write
         if isinstance(ref, dict):
-            # The creation commit waits on the writer off the owner loop, like session.create (N50).
-            from gateway.session_local import commit_local_session
             from gateway.session_local_recovery import restore_local_session
-            await tracked_write(authority, partial(
-                commit_local_session, authority_persistence(authority), epoch=authority.epoch, receipt=ref))
-            ref = restore_local_session(authority, ref['session_id'])
+            if ref.get('loop_session_id'):
+                # Loop mode (cron/loop_mode.py): the chain's session keeps its row; only its stored
+                # policy moves to this iteration's request.
+                await tracked_write(authority, partial(_commit_loop_policy, authority, ref))
+                ref = restore_local_session(authority, ref['loop_session_id'])
+            else:
+                # The creation commit waits on the writer off the owner loop, like session.create (N50).
+                from gateway.session_local import commit_local_session
+                await tracked_write(authority, partial(
+                    commit_local_session, authority_persistence(authority), epoch=authority.epoch, receipt=ref))
+                ref = restore_local_session(authority, ref['session_id'])
         from gateway.session_authority import admission_row
         store = authority_persistence(authority)
 

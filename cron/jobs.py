@@ -42,6 +42,7 @@ from cron.jobs_normalize import (
     _normalize_job_optional_text, drop_default_mark_on_tool_edit,
 )
 from cron import jobs_time
+from cron import loop_mode
 from cron.scheduler_ownership import _claim_owner_is_dead
 from cron import extra_fire, jobs_error_text, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
@@ -1758,6 +1759,11 @@ _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "jitter_seconds": jobs_time.normalize_jitter_seconds,
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
+    # Loop mode (cron/loop_mode.py): None/'' resets the delay to the default; the pair is
+    # validated on the merged record by loop_mode.apply_update.
+    "loop": bool,
+    "loop_delay_s": lambda v: None if v in {None, ""} else loop_mode.normalize_loop_delay(v),
+    "loop_max_iterations": loop_mode.normalize_loop_max_iterations,
 }
 
 
@@ -1814,6 +1820,9 @@ def create_job(
     grace_minutes: Optional[int] = None,
     jitter_seconds: Optional[int] = None,
     wrap_response: Optional[bool] = None,
+    loop: Optional[bool] = None,
+    loop_delay_s: Optional[int] = None,
+    loop_max_iterations: Optional[int] = None,
     _paused_draft: Optional[dict[str, str]] = None,
     approve: Optional[Callable[[dict[str, Any]], None]] = None,
     owner_plugin: Optional[str] = None,
@@ -1851,6 +1860,9 @@ def create_job(
 
     _validate_job_mode_invariants(f["monitor_script"], f["monitor_url"], f["no_agent"], f["script"])
     validate_schedule_knobs(parsed_schedule, f["timezone"], f["grace_minutes"])
+    from cron import loop_mode
+    loop_on, loop_delay, loop_max = loop_mode.validate_loop_fields(
+        loop, loop_delay_s, loop_max_iterations, parsed_schedule.get("kind"))
     prompt_text = _coerce_job_text(prompt).strip()
     if not prompt_text and not f["script"] and not normalized_skills:
         raise ValueError(EMPTY_PAYLOAD_ERROR)
@@ -1919,6 +1931,11 @@ def create_job(
     ):
         if value is not None:
             job[key] = value
+    if loop_on:  # loop mode (cron/loop_mode.py): delay defaulted, cap only when given
+        job["loop"] = True
+        job["loop_delay_s"] = loop_delay
+        if loop_max is not None:
+            job["loop_max_iterations"] = loop_max
 
     if approve is not None:
         approve(job)
@@ -2114,6 +2131,8 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     _normalize_job_updates(job, updates)
     _apply_pin_update(job, updates)
     updated = _apply_skill_fields({**job, **updates})
+    if {"loop", "loop_delay_s", "loop_max_iterations"}.intersection(updates):
+        loop_mode.apply_update(updated, updates)
     drop_default_mark_on_tool_edit(job, updated)
     _reject_terminal_activation(job, updated, job_id)
     # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
@@ -2218,6 +2237,9 @@ def plan_resume(job: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(
             f"Cannot resume: one-shot time {run_at} is in the past "
             f"(grace window: {0 if skip_missed else ONESHOT_GRACE_SECONDS}s) and will never fire.")
+    if job.get("loop") and job.get("loop_delay_s") is not None:
+        # A paused loop job resumes the chain after loop_delay_s, not at its cron slot.
+        next_run_at = loop_mode.next_run_at(job, _hermes_now())
     return {
         "enabled": True,
         "state": "scheduled",
@@ -2496,6 +2518,14 @@ def _advance_after_run(job: dict[str, Any], now: str, *, ladder_rung: bool = Fal
             _complete_job_record(job)
             return
 
+    # Loop mode (cron/loop_mode.py): a loop job's next iteration follows this terminal run after
+    # loop_delay_s, in the session mark_job_run stored as loop_session_id. A paused/disabled job
+    # is not rescheduled (resume/trigger re-arms it); a job whose loop ended falls back below.
+    if job.get("loop") and job.get("enabled", True) and job.get("state") != "paused":
+        job["next_run_at"] = loop_mode.next_run_at(job, _parse_aware(now) or _hermes_now())
+        job["state"] = "scheduled"
+        return
+
     job["next_run_at"] = compute_next_run(
         job["schedule"], now, timezone=job.get("timezone"))
     if job["next_run_at"] is not None:
@@ -2532,6 +2562,8 @@ def mark_job_run(
     quota_hold_seconds: Optional[float] = None,
     recover_consumed_fire: bool = False,
     silent: bool = False,
+    loop_done: bool = False,
+    run_session_id: Optional[str] = None,
 ) -> bool:
     """Mark a job as run: update last_run_at/last_status, bump completed, recompute next_run_at,
     and retire the record as a terminal completion when the repeat limit is reached. A manual run
@@ -2554,6 +2586,10 @@ def mark_job_run(
     it on every tick. ``recover_consumed_fire`` lets a scheduled sparse cron recover its
     consumed fire when the provider reopens; manual runs retain the natural schedule
     (cron/quota_hold.py, #89376).
+
+    ``loop_done`` / ``run_session_id``: loop mode (cron/loop_mode.py) — the run's final response
+    carried the ``[DONE]`` marker (end the chain), and the fire's session id to continue the chain
+    in (stored as ``loop_session_id``).
     """
     def apply(jobs, _i, job):
         if execution_id is not None and execution_id in job.get("canonical_completions", []):
@@ -2576,6 +2612,7 @@ def mark_job_run(
         if extra:  # a manual run: repeat budget and pending occurrence untouched
             extra_fire.settle(job, now)
         else:
+            loop_mode.apply_run_loop(job, run_session_id=run_session_id, loop_done=loop_done)
             _advance_after_run(job, now, ladder_rung=ladder_rung)
         from cron import quota_hold
         from cron.unreachable_retry import clear_state, plan_retry

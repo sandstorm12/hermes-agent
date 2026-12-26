@@ -787,6 +787,7 @@ def _action_create(a: dict[str, Any]) -> str:
             pinned=bool(a["pinned"]),
             failure_deliver=_resolve_cron_context_deliver(_normalize_deliver_param(a["failure_deliver"])),
             catch_up=a["catch_up"], wrap_response=_wrap_response_override(a["wrap_response"]),
+            loop=a["loop"], loop_delay_s=a["loop_delay_s"], loop_max_iterations=a["loop_max_iterations"],
             # A model-initiated create asks inside create_job, once the record is final and valid.
             approve=(job_consent := consent.NewJobConsent(a["raw_args"] or {})) if a["approve"] else None,
             **({"owner_plugin": a["_owner_plugin"]} if a.get("_owner_plugin") else {}),
@@ -1064,6 +1065,13 @@ def _update_run_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str
     if a["jitter_seconds"] is not None:
         # 0 / '' clears it; update_job validates the value.
         updates["jitter_seconds"] = a["jitter_seconds"]
+    if a["loop"] is not None:
+        # Loop mode (cron/loop_mode.py): false ends the chain and clears its fields.
+        updates["loop"] = bool(a["loop"])
+    if a["loop_delay_s"] is not None:
+        updates["loop_delay_s"] = a["loop_delay_s"]
+    if a["loop_max_iterations"] is not None:
+        updates["loop_max_iterations"] = a["loop_max_iterations"]
     if a["schedule"] is not None:
         parsed_schedule = parse_schedule(a["schedule"], timezone=_pick(updates, job, "timezone"))
         if consent.schedule_key(parsed_schedule) == consent.schedule_key(job.get("schedule")):
@@ -1221,6 +1229,9 @@ def cronjob(
     failure_deliver: Optional[str | list[str]] = None,
     catch_up: Optional[bool] = None,
     wrap_response: Optional[bool | str] = None,  # bool, or the tool's on / off / inherit
+    loop: Optional[bool] = None,
+    loop_delay_s: Optional[int] = None,
+    loop_max_iterations: Optional[int] = None,
     session_id: Optional[str] = None,
     paused: bool = False,
     paused_reason: Optional[str] = None,
@@ -1334,6 +1345,18 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
                 "enum": ["on", "off", "inherit"],
                 "description": "Per-job override for the 'Cronjob Response: <name>' header and 'To stop or manage this job...' footer around delivered output. 'on' wraps; 'off' delivers the raw output verbatim (useful for briefings meant to read clean); 'inherit' removes an override so the job follows the global cron.wrap_response again. Omit to leave it unchanged (a new job inherits)."
             },
+            "loop": {
+                "type": "boolean",
+                "description": "Loop mode: true = after each finished run the job runs again loop_delay_s seconds later IN THE SAME SESSION (same conversation, continuous work) instead of at its next schedule slot; the schedule becomes the between-chains cadence. The chain ends when the job's final response contains a [DONE] line, at loop_max_iterations, or when the job is paused/updated to loop=false. Use for one long multi-step job that must continue until done, not for reminders."
+            },
+            "loop_delay_s": {
+                "type": "integer",
+                "description": "Loop mode only: seconds between the end of one iteration and the next (default 60, minimum 5)."
+            },
+            "loop_max_iterations": {
+                "type": "integer",
+                "description": "Loop mode only: end the chain after this many iterations (the last iteration still finishes; no further one is scheduled)."
+            },
             "script": {
                 "type": "string",
                 "description": _script_description("the profile HERMES_HOME")
@@ -1405,7 +1428,8 @@ def check_cronjob_requirements() -> bool:
 _HANDLER_FORWARDED_ARGS = (
     "job_id", "prompt", "schedule", "name", "repeat", "deliver", "failure_deliver", "skill", "skills", "reason",
     "script", "context_from", "continuity", "enabled_toolsets", "workdir", "no_agent", "attach_to_session",
-    "paused_reason", "pinned", "timezone", "grace_minutes", "jitter_seconds", "catch_up", "wrap_response")
+    "paused_reason", "pinned", "timezone", "grace_minutes", "jitter_seconds", "catch_up", "wrap_response",
+    "loop", "loop_delay_s", "loop_max_iterations")
 
 
 def _cronjob_handler(args, **kw):
