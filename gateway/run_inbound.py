@@ -883,6 +883,13 @@ class GatewayInboundMixin(
         if effective_busy_input_mode == "steer":
             self._hm_busy_steer(event, running_agent, _quick_key)
             return None
+        # Mid-turn side question: a plain question is answered from the running conversation
+        # without touching the turn (display.busy_side_question, default off).
+        from gateway.busy_side_question import maybe_handle_busy_side_question
+        if await maybe_handle_busy_side_question(
+            self, event, source, _quick_key, running_agent, mode=effective_busy_input_mode
+        ):
+            return None
         # Subagent protection: an interrupt cascades through ``_active_children`` and aborts
         # in-flight delegate_task work (/stop reached its handler above — still an escape hatch).
         # Compression protection: an interrupt would start a new turn on the pre-rotation parent

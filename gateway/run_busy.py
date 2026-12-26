@@ -1258,6 +1258,13 @@ class GatewayBusySessionMixin:
 
         _busy_state = self._peek_session_state(session_key)
         running_agent = _busy_state.turn.agent if _busy_state else None
+        # Mid-turn side question: answer a plain question from the running conversation and
+        # leave the turn alone (display.busy_side_question, default off).
+        from gateway.busy_side_question import maybe_handle_busy_side_question
+        if await maybe_handle_busy_side_question(
+            self, event, event.source, session_key, running_agent, mode=effective_mode
+        ):
+            return True
         _steer = await self._resolve_busy_steer_or_redirect(event, session_key, effective_mode, running_agent)
         # Queue as the next turn — skipped after a successful steer/redirect (the text is already in
         # the run and must NOT replay). FIFO gives each text its own turn (raw merge would join them).
