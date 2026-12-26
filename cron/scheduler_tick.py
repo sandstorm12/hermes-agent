@@ -80,6 +80,18 @@ def _advance_or_drop_recurring(_sched, due_jobs: list) -> list:
         return [j for j in due_jobs if not is_recurring(j)]
 
 
+def _stall_sweep(_sched) -> None:
+    """Change C stall detector: after the tick's due scan/dispatch, notice stalled jobs (and lift
+    only a pause the scheduler itself wrote and marked recoverable — never an operator pause)."""
+    try:
+        from cron.stall_detector import sweep
+        actions = sweep()
+        if actions:
+            _sched.logger.info("Stall detector: %s", actions)
+    except Exception as exc:
+        _sched.logger.warning("Stall detector failed: %s", exc)
+
+
 def _pre_dispatch_housekeeping(_sched, headless: bool) -> None:
     """Admission reconcile, legacy upgrade drain and dead-owner reap, run under the tick lock
     before due jobs are read."""
@@ -209,4 +221,5 @@ def _tick_admitted(
         _sched._sweep_mcp_orphans_when_all_done(_all_futures)
         return sum(_results)
     finally:
+        _stall_sweep(_sched)
         _sched._release_tick_lock(lock_fd)
