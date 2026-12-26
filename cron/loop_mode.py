@@ -136,3 +136,41 @@ def apply_run_loop(job: dict[str, Any], *, run_session_id: Optional[str] = None,
     if run_session_id:
         job["loop_session_id"] = str(run_session_id)
     return True
+
+
+def resume_after_recovery(record: Optional[dict[str, Any]]) -> bool:
+    """A loop job whose execution ended ``unknown`` (owner gone/wedged, admission unverified): put
+    the next iteration at now + loop_delay_s so the chain resumes in its ``loop_session_id``, and
+    drop the stale ``pending_slot`` (update_job pops it with next_run_at). A booked terminal run
+    (``completed``/``failed``/``cancelled``) was already advanced by mark_job_run; an operator
+    pause and a job that stopped looping are left alone. True when next_run_at was re-armed."""
+    import logging
+
+    if not isinstance(record, dict) or record.get("status") != "unknown":
+        return False
+    job_id = record.get("job_id")
+    if not job_id:
+        return False
+    try:
+        from cron.jobs import _parse_aware, get_job, update_job
+        from hermes_time import now as _now
+
+        job = get_job(str(job_id))
+        if job is None or not job.get("loop"):
+            return False
+        if not job.get("enabled", True) or job.get("state") == "paused":
+            return False
+        now = _now()
+        target = next_run_at(job, now)
+        current = _parse_aware(job.get("next_run_at")) if job.get("next_run_at") else None
+        if not job.get("pending_slot") and current is not None and current <= _parse_aware(target):
+            return False  # already due no later than the loop delay (the own-pause lift set it)
+        update_job(str(job_id), {"next_run_at": target})
+        logging.getLogger(__name__).info(
+            "Loop job '%s': execution %s ended unknown; next iteration at %s",
+            job_id, record.get("id"), target)
+        return True
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Loop recovery re-arm failed for execution %s", record.get("id"), exc_info=True)
+        return False

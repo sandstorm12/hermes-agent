@@ -355,7 +355,8 @@ def mark_execution_running(execution_id: str) -> Optional[dict[str, Any]]:
 
 
 def _after_terminal(record: Optional[dict[str, Any]]) -> None:
-    """A terminal execution row may lift a pause its own run placed (cron/own_pause.py)."""
+    """A terminal execution row may lift a pause its own run placed (cron/own_pause.py), and an
+    ``unknown`` ending of a loop job re-arms its chain after the loop delay (cron/loop_mode.py)."""
     if record is None:
         return
     try:
@@ -363,6 +364,11 @@ def _after_terminal(record: Optional[dict[str, Any]]) -> None:
         lift_own_pause(record)
     except Exception:
         logger.warning("own-pause lift failed for execution %s", record.get("id"), exc_info=True)
+    try:
+        from cron.loop_mode import resume_after_recovery
+        resume_after_recovery(record)
+    except Exception:
+        logger.warning("loop recovery re-arm failed for execution %s", record.get("id"), exc_info=True)
 
 
 def finish_execution(

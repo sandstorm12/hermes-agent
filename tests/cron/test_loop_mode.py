@@ -205,3 +205,91 @@ def test_loop_iteration_reuses_the_job_session_and_refreshes_its_policy(tmp_path
                 persistence.close()
 
     asyncio.run(probe())
+
+
+def _dispatch_stamp(job_id, *, hours=1, pending=True):
+    """A tick dispatched an iteration: next_run_at advanced, pending_slot stamped (cron/jobs.py
+    _evaluate_due_job ~line 3326)."""
+    from datetime import timedelta
+
+    stored = jobs.load_jobs()
+    rec = next(j for j in stored if j['id'] == job_id)
+    now = jobs._hermes_now()
+    rec['next_run_at'] = (now + timedelta(hours=hours)).isoformat()
+    if pending:
+        rec['pending_slot'] = {'scheduled_at': (now - timedelta(minutes=1)).isoformat(),
+                               'at': now.isoformat(), 'by': 'test'}
+    jobs.save_jobs(stored)
+
+
+def test_unknown_loop_execution_rearms_the_chain_in_the_same_session(tmp_path):
+    from cron import executions
+    with jobs.use_cron_store(tmp_path / 'cron'):
+        job = jobs.create_job(prompt='work', schedule='every 1h', loop=True, loop_delay_s=30,
+                              deliver='local')
+        jobs.mark_job_run(job['id'], success=True, run_session_id='loop-sess')
+        _dispatch_stamp(job['id'])
+        fire = executions.create_execution(job['id'], source='test')['id']
+        assert executions.mark_execution_running(fire)
+        assert executions.give_up_execution(fire, reason='owner gone')
+        saved = jobs.get_job(job['id'])
+        assert 15 <= _delay(saved) <= 40, saved['next_run_at']
+        assert saved.get('pending_slot') is None
+        assert saved['loop_session_id'] == 'loop-sess' and saved['loop_iterations'] == 1
+        assert saved['loop'] is True
+
+
+def test_unknown_execution_of_a_non_loop_job_is_untouched(tmp_path):
+    from cron import executions
+    with jobs.use_cron_store(tmp_path / 'cron'):
+        job = jobs.create_job(prompt='p', schedule='every 1h', deliver='local')
+        _dispatch_stamp(job['id'])
+        before = jobs.get_job(job['id'])['next_run_at']
+        fire = executions.create_execution(job['id'], source='test')['id']
+        assert executions.mark_execution_running(fire)
+        assert executions.give_up_execution(fire, reason='owner gone')
+        saved = jobs.get_job(job['id'])
+        assert saved['next_run_at'] == before and saved.get('pending_slot')
+
+
+def test_operator_paused_loop_job_is_not_rearmed_by_recovery(tmp_path):
+    from cron import executions
+    with jobs.use_cron_store(tmp_path / 'cron'):
+        job = jobs.create_job(prompt='w', schedule='every 1h', loop=True, loop_delay_s=30,
+                              deliver='local')
+        jobs.mark_job_run(job['id'], success=True, run_session_id='loop-sess')
+        jobs.pause_job(job['id'], reason='operator hold')
+        before = jobs.get_job(job['id'])['next_run_at']
+        fire = executions.create_execution(job['id'], source='test')['id']
+        assert executions.mark_execution_running(fire)
+        assert executions.give_up_execution(fire, reason='owner gone')
+        saved = jobs.get_job(job['id'])
+        assert saved['state'] == 'paused' and saved['next_run_at'] == before
+
+
+def test_self_paused_loop_run_that_ends_unknown_resumes_the_loop(tmp_path):
+    from cron import executions
+    with jobs.use_cron_store(tmp_path / 'cron'):
+        job = jobs.create_job(prompt='w', schedule='every 1h', loop=True, loop_delay_s=30,
+                              deliver='local')
+        fire = executions.create_execution(job['id'], source='test')['id']
+        assert executions.mark_execution_running(fire)
+        jobs.pause_job(job['id'], reason='suite in flight', by_execution=fire)
+        assert jobs.get_job(job['id'])['state'] == 'paused'
+        assert executions.give_up_execution(fire, reason='owner gone')
+        saved = jobs.get_job(job['id'])
+        assert saved['state'] == 'scheduled' and saved['loop'] is True
+        assert 15 <= _delay(saved) <= 40
+
+
+def test_booked_terminal_run_is_not_rescheduled_twice(tmp_path):
+    from cron import executions
+    with jobs.use_cron_store(tmp_path / 'cron'):
+        job = jobs.create_job(prompt='w', schedule='every 1h', loop=True, loop_delay_s=30,
+                              deliver='local')
+        fire = executions.create_execution(job['id'], source='test')['id']
+        assert executions.mark_execution_running(fire)
+        jobs.mark_job_run(job['id'], success=True, run_session_id='loop-sess')
+        executions.finish_execution(fire, success=True)
+        saved = jobs.get_job(job['id'])
+        assert saved['loop_session_id'] == 'loop-sess' and 15 <= _delay(saved) <= 40
