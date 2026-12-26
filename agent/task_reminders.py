@@ -55,16 +55,22 @@ def _content_words(text: str) -> set[str]:
     return {w for w in _words(text) if len(w) >= 4 and w not in _STOP and w not in _CUE_WORDS}
 
 
-def _subject_words(entry: str) -> set[str]:
-    """The entry's subject: its label before ``:`` / ``-`` / ``—``, else its first clause.
+def _rule_lines(entry: str) -> list[str]:
+    """Candidate rule lines in *entry*: one sentence at a time, colon-labelled only.
 
-    A line written as ``Summaries: start 'TL;DR:' …`` is triggered by the word *summary*;
-    matching the whole line instead lets common nouns (time, list, note) fire on any task.
+    A line written as ``Summaries: start 'TL;DR:' …`` — alone, or after other sentences in the
+    same entry (M-MS6 probe: the session-1 write merged it into the colour-blind entry) — is
+    triggered by the word *summary*. Requiring a ``Label:`` head keeps an unlabelled sentence
+    ("Never tell him to sleep.") from firing on a stray shared word, and matching the label
+    instead of the whole line keeps common nouns (time, list, note) from firing on any task.
     """
-    head = re.split(r":| - | \u2014 ", entry, maxsplit=1)[0]
-    if head == entry:
-        head = re.split(r"[.;,]", entry, maxsplit=1)[0]
-    return _content_words(head)
+    lines: list[str] = []
+    for sentence in re.split(r"(?<=[.!?])\s+", entry):
+        for clause in re.split(r";\s+", sentence):
+            clause = clause.strip()
+            if ":" in clause and _RULE_CUE.search(clause):
+                lines.append(clause)
+    return lines
 
 
 def _related(a: str, b: str) -> bool:
@@ -80,7 +86,7 @@ def _related(a: str, b: str) -> bool:
 
 
 def match_task_rules(prompt: Any, task_text: Any, limit: int = 3) -> list[str]:
-    """Rule entries in *prompt*'s saved-memory blocks whose subject matches *task_text*."""
+    """Rule lines in *prompt*'s saved-memory blocks whose label matches *task_text*."""
     if not isinstance(prompt, str) or not isinstance(task_text, str):
         return []
     task = _content_words(task_text)
@@ -93,13 +99,14 @@ def match_task_rules(prompt: Any, task_text: Any, limit: int = 3) -> list[str]:
     for target in ("user", "memory"):
         for entry in entries_in_prompt(prompt, target) or ():
             entry = entry.strip()
-            if not entry or entry in seen or len(entry) > 400:
+            if not entry or entry in seen:
                 continue
-            if not _RULE_CUE.search(entry):
-                continue
-            if any(_related(t, w) for t in task for w in _subject_words(entry)):
-                seen.add(entry)
-                hits.append(entry)
+            for line in _rule_lines(entry):
+                label = line.split(":", 1)[0]
+                if line in seen or not any(_related(t, w) for t in task for w in _content_words(label)):
+                    continue
+                seen.add(line)
+                hits.append(line)
                 if len(hits) >= limit:
                     return hits
     return hits

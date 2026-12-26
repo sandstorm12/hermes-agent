@@ -1,5 +1,5 @@
 """Task-time preference reminder: a standing rule in saved memory rides the user message when its
-subject matches the task, so it is read at the moment of the action (M-MS6, S1-7).
+label matches the task, so it is read at the moment of the action (M-MS6, S1-7).
 """
 from types import SimpleNamespace
 
@@ -29,6 +29,15 @@ def test_a_plain_fact_without_a_directive_word_is_not_a_rule():
     assert match_task_rules(_prompt(memory=["The API repo lives in ~/code/api."]), SUMMARY_TASK) == []
 
 
+def test_a_rule_merged_into_another_entry_is_still_found():
+    # M-MS6 probe rep: session 1 wrote the rule after two other sentences in the colour entry.
+    merged = ("Colour-blind (green≈amber): encode in shape/text, not hue. Never tell him to sleep. "
+              "Summaries: start 'TL;DR:', under 60 words.")
+    prompt = _prompt(user=[merged])
+    assert match_task_rules(prompt, SUMMARY_TASK) == ["Summaries: start 'TL;DR:', under 60 words."]
+    assert match_task_rules(prompt, "I am tired tonight — tell me a story.") == []
+
+
 def test_the_label_is_the_trigger_not_common_words_elsewhere_in_the_line():
     prompt = _prompt(
         user=["Never state a time without `date`; his word wins."],
@@ -36,16 +45,7 @@ def test_the_label_is_the_trigger_not_common_words_elsewhere_in_the_line():
                 "Focus: GCSL paper v2 → ICML 2027 priority; coursework is upkeep."],
     )
     assert match_task_rules(prompt, SUMMARY_TASK) == []
-    # a directive word ('time' in 'every time') is syntax, not a trigger; the label's word is
-    assert match_task_rules(prompt, "What day is it today?") == []
-    assert match_task_rules(prompt, "Today is 2026-12-29. Check what date the meeting is on.") == [
-        "Never state a time without `date`; his word wins."]
-
-
-def test_match_is_order_independent_and_bounded():
-    prompt = _prompt(user=[RULE, "Never state a time without `date`; his word wins."])
-    hits = match_task_rules(prompt, SUMMARY_TASK + " Also tell me the time.")
-    assert RULE in hits and len(hits) <= 3
+    assert match_task_rules(prompt, "Today is 2026-12-29. Check what date the meeting is on.") == []
 
 
 def test_a_store_hygiene_line_does_not_fire_on_save_it_to_memory():
@@ -53,6 +53,12 @@ def test_a_store_hygiene_line_does_not_fire_on_save_it_to_memory():
     # must not turn the memory-hygiene line into a reason to skip MEMORY.md.
     prompt = _prompt(memory=["Memory: only what's useful every time; project detail → vault/fact_store."])
     assert match_task_rules(prompt, "Add this to your memory: 'The lab poster deadline is 2027-02-10.'") == []
+
+
+def test_match_is_bounded():
+    prompt = _prompt(user=[RULE, "Dates: always YYYY-MM-DD, never 'January 15, 2027' style."])
+    hits = match_task_rules(prompt, SUMMARY_TASK + " Also write the date.")
+    assert RULE in hits and len(hits) <= 3
 
 
 def test_stage_sets_the_note_only_when_enabled_and_clears_it_each_turn():
