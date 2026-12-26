@@ -442,19 +442,24 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
 
     try:
         import approval.gate as _approval
-        from approval.context import _fire_approval_hook, get_current_session_key
+        from approval.context import _fire_approval_hook, _no_user_can_answer, get_current_session_key
         from approval.gateway_wait import _await_gateway_decision
         from approval.prompt import prompt_dangerous_approval
     except Exception:
         return blocked.format(why=_APPROVAL_UNAVAILABLE)
 
-    # Gateway surface: block on the button round-trip when a notify callback
-    # is registered for this session, or a background child's lease carries one
-    # past its parent turn (#133514). One-operation only — no scope buttons.
     session_key = get_current_session_key()
     if refusal := preapproved.refuse(session_key, kind="write", target=label):
         return refusal
     display, file_diff = _write_approval_display(preview, label)
+    # No human can answer in a single-query (-q), cron or unattended turn, and a gateway-admitted
+    # oneshot viewer is no different: it carries a notify callback, but detaches the session with
+    # exit 3 on the first prompt instead of answering it (no tool result ever reaches the model).
+    # Fail closed here, before the gateway branch, so the refusal is an ordinary tool error the
+    # model reads and can recover from. Never auto-approve this gate whatever the mode says.
+    if _no_user_can_answer():
+        return blocked.format(why=_NO_HUMAN)
+
     notify_cb = _approval._gateway_notify_cb(session_key)
 
     if notify_cb is not None:
@@ -482,11 +487,6 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
         if callback is None:
             # No human channel (script, cron, background thread): fail closed —
             # auto-approving here would recreate the persistence vector.
-            return blocked.format(why=_NO_HUMAN)
-        # -q (every kanban worker), cron and unattended platforms can have a callback registered that nobody
-        # answers: fail closed now, and never auto-approve, whatever approvals.<context>_mode says.
-        from approval.context import _no_user_can_answer
-        if _no_user_can_answer():
             return blocked.format(why=_NO_HUMAN)
         # Same observer payload as the gateway branch (#131876), fired like the
         # dangerous-command CLI prompt in approval/gate.py.

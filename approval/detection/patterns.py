@@ -110,6 +110,14 @@ _PROJECT_SENSITIVE_WRITE_TARGET = rf'(?:{_PROJECT_ENV_PATH}|{_PROJECT_CONFIG_PAT
 # The same files after a free `.*` (the tee rule): the bare name matches exactly when `<dir>/.../<name>` does, without
 # walking a long word's directory run from every position the `.*` backs off to (see _ENV_FILE_ANYWHERE).
 _PROJECT_SENSITIVE_WRITE_TARGET_ANYWHERE = rf'(?:{_ENV_FILE_ANYWHERE}|config\.yaml)'
+# Protected agent-instruction files — the terminal-side twin of the file-tool
+# ``security.protected_instruction_files`` gate (tools/builtin/files/guards.py): a write to one
+# always asks a human, and fails closed when nobody can answer. The file gate matches basenames
+# in ANY directory, case-insensitively (re.IGNORECASE), so this does too; the detection input is
+# normalized first (a resolved HERMES_HOME folds to ~/.hermes/), so a container's
+# /opt/data/SOUL.md and ~/.hermes/SOUL.md meet the same rule, and a bare relative SOUL.md matches.
+_PROTECTED_INSTRUCTION_TARGET = (
+    r'(?:(?:/|\.{1,2}/)?(?:[^\s/"\'`;|&<>()]+/)*)(?:SOUL\.md|AGENTS\.md|CLAUDE\.md|\.cursorrules)')
 # cp/mv/install: the sensitive path is a write target only as the LAST argument (destination), so
 # `cp config.yaml backup.yaml` (config.yaml as SOURCE) stays out.
 _COMMAND_TAIL = r'(?:\s*(?:&&|\|\||;).*)?$'
@@ -733,6 +741,22 @@ DANGEROUS_PATTERNS = [
     (rf'>>?\s*["\']?{_SENSITIVE_WRITE_TARGET}', "overwrite system file via redirection"),
     (rf'\btee\b.*["\']?{_PROJECT_SENSITIVE_WRITE_TARGET_ANYWHERE}["\']?{_WRITE_TARGET_BOUNDARY}', "overwrite project env/config via tee"),
     (rf'>>?\s*["\']?{_PROJECT_SENSITIVE_WRITE_TARGET}["\']?{_WRITE_TARGET_BOUNDARY}', "overwrite project env/config via redirection"),
+    # Protected agent-instruction files: the write verbs below pair the file-tool gate on the
+    # terminal side (echo >> SOUL.md was an open door around patch/write_file).
+    (rf'>>?\s*["\']?{_PROTECTED_INSTRUCTION_TARGET}["\']?{_WRITE_TARGET_BOUNDARY}',
+     "overwrite protected agent-instruction file via redirection"),
+    (rf'\btee\b.*["\']?{_PROTECTED_INSTRUCTION_TARGET}["\']?{_WRITE_TARGET_BOUNDARY}',
+     "overwrite protected agent-instruction file via tee"),
+    (rf'\b(cp|mv|install)\b.*\s["\']?{_PROTECTED_INSTRUCTION_TARGET}["\']?{_COMMAND_TAIL}',
+     "copy/move file into protected agent-instruction file"),
+    (rf'{_CMDPOS}dd\b[^;|&\n]*\bof=["\']?{_PROTECTED_INSTRUCTION_TARGET}',
+     "overwrite protected agent-instruction file via dd"),
+    (rf'\bsed\s+-[^\s]*i.*{_PROTECTED_INSTRUCTION_TARGET}',
+     "in-place edit of protected agent-instruction file"),
+    (rf'\bsed\s+--in-place\b.*{_PROTECTED_INSTRUCTION_TARGET}',
+     "in-place edit of protected agent-instruction file (long flag)"),
+    (rf'\b(?:perl|ruby)\b.*(?:^|\s)-[^\s]*i\b.*{_PROTECTED_INSTRUCTION_TARGET}',
+     "in-place edit of protected agent-instruction file (perl/ruby)"),
     (r'\bxargs\s+.*\brm\b', "xargs with rm"),
     # -execdir has the same semantics as -exec (runs in each match's directory).
     (r'\bfind\b.*-exec(?:dir)?\s+(/\S*/)?rm\b', "find -exec/-execdir rm"),

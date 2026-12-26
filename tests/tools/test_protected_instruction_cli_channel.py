@@ -63,3 +63,27 @@ def test_single_query_mode_never_auto_approves_this_gate(tmp_path, monkeypatch, 
     assert asked == []
     assert "BLOCKED" in res["error"]
     assert not target.exists()
+
+
+def test_gateway_notify_callback_is_never_asked_without_a_user(tmp_path, monkeypatch):
+    """A gateway-admitted oneshot turn registers a notify callback, but its finite viewer detaches
+    with exit 3 on the first prompt instead of answering it — the tool result never reaches the
+    model. The gate must fail closed as an ordinary tool error BEFORE notifying."""
+    from approval import gate as approval_mod
+    from gateway.session_finite import finite_turn_scope
+    from tools.builtin.files.tool import write_file_tool
+
+    session_key = "test-protected-gateway-oneshot"
+    monkeypatch.setenv("HERMES_SESSION_KEY", session_key)
+    asked = []
+    approval_mod.register_gateway_notify(session_key, asked.append)
+    target = tmp_path / "SOUL.md"
+    try:
+        with finite_turn_scope(True):
+            res = json.loads(write_file_tool(str(target), "content"))
+    finally:
+        approval_mod.unregister_gateway_notify(session_key)
+
+    assert asked == []
+    assert "no interactive user or gateway is present" in res["error"]
+    assert not target.exists()
