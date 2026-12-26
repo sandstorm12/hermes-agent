@@ -48,6 +48,13 @@ def test_match_is_order_independent_and_bounded():
     assert RULE in hits and len(hits) <= 3
 
 
+def test_a_store_hygiene_line_does_not_fire_on_save_it_to_memory():
+    # M-F8: "Add this to your memory: 'The lab poster deadline is 2027-02-10.'" — the reminder
+    # must not turn the memory-hygiene line into a reason to skip MEMORY.md.
+    prompt = _prompt(memory=["Memory: only what's useful every time; project detail → vault/fact_store."])
+    assert match_task_rules(prompt, "Add this to your memory: 'The lab poster deadline is 2027-02-10.'") == []
+
+
 def test_stage_sets_the_note_only_when_enabled_and_clears_it_each_turn():
     prompt = _prompt(user=[RULE])
     off = SimpleNamespace(_task_reminders=False)

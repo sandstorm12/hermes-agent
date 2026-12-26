@@ -19,17 +19,19 @@ logger = logging.getLogger(__name__)
 
 _NOTE_HEAD = "[System note: your saved memory holds a standing rule for this task — apply it:]"
 
-# An entry is a rule (not a plain fact) when it carries a directive word.
+# An entry is a rule (not a plain fact) when it carries a directive word. Weak words ("only",
+# "every time") are left out: they make store-hygiene lines like "Memory: only what's useful
+# every time; project detail -> vault/fact_store." fire on any task that says "memory" (M-F8).
 _RULE_CUE = re.compile(
     r"(?i)\b(?:always|never|must|should|shall|don'?t|do not|avoid|prefer|start|starts|begin|begins|"
     r"end|ends|keep|keeps|under|at most|at least|no more than|max(?:imum)?|format|prefix|suffix|"
-    r"include|omit|capitali[sz]e|lowercase|spell|reply|answer|make sure|whenever|every time|only)\b"
+    r"include|omit|capitali[sz]e|lowercase|spell|reply|answer|make sure|whenever)\b"
 )
 # The directive words are the syntax of a rule, not its subject; they never count as a hit.
 _CUE_WORDS = frozenset("""
 always never must should shall don't do not avoid prefer start starts begin begins end ends keep keeps
 under at most least no more than max maximum format prefix suffix include omit capitalize lowercase spell
-reply answer sure whenever every time only
+reply answer sure whenever
 """.split())
 
 _STOP = frozenset("""
@@ -39,7 +41,7 @@ having he her here hers herself him himself his how i if in into is it its itsel
 myself no nor not now of off on once or other our ours ourselves out over own same she should so some such
 than that the their theirs them themselves then there these they this those through to too until up very
 was we were what when where which while who whom why will with would you your yours yourself yourselves
-today tomorrow yesterday
+today tomorrow yesterday time
 """.split())
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
