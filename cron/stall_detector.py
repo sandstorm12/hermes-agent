@@ -16,12 +16,20 @@ identity through the same guard the unknown-receipt path uses (``_lift_pause``).
 claimed/running is left alone (the dead-owner sweep owns it), and an operator pause — no marker
 — is never lifted: it is recorded on the job and notified once per episode.
 
-Job fields: ``stall_detected_at``, ``stall_kind`` ('paused'|'overdue'), ``stall_notified_at``;
-cleared when the job is no longer stalled so a later episode notifies again.
+Job fields: ``stall_detected_at``, ``stall_kind`` ('paused'|'overdue'|'heartbeat'),
+``stall_notified_at``; cleared when the job is no longer stalled so a later episode notifies
+again.
+
+Heartbeat (S1-13, cron/job_heartbeat.py): a scheduled job may carry ``heartbeat_path`` +
+``heartbeat_max_age_s``. When the file exists and its mtime is older than the bound, the job is
+flagged kind 'heartbeat' (``stall_detected_at`` = the mtime instant) and notified once per
+episode. This check is NOT gated on a live execution — the case it covers is a live run waiting
+on long work that died. Overdue wins while it holds; paused rules keep their branch first.
 """
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime
 from typing import Any, Callable, Optional
 
@@ -77,6 +85,17 @@ def _notice_text(job: dict[str, Any], kind: str, now: datetime) -> str:
                 f"with no run in flight{why}. It was not resumed: the pause is not the "
                 f"scheduler's own. Resume it with `hermes cron resume {job.get('id')}` if it "
                 f"should keep running.")
+    if kind == "heartbeat":
+        path = job.get("heartbeat_path")
+        max_age = job.get("heartbeat_max_age_s")
+        age = None
+        try:
+            age = now.timestamp() - os.path.getmtime(str(path))
+        except OSError:
+            pass
+        seen = f", last write {age / 60:.0f} min ago" if age is not None else ""
+        return (f"⚠ Cron job '{name}' ({job.get('id')}) heartbeat file {path} is stale{seen} "
+                f"(bound {max_age} s): the long work it watches may have died.")
     overdue = _age_seconds(job.get("next_run_at"), now) or 0.0
     return (f"⚠ Cron job '{name}' ({job.get('id')}) is {overdue / 60:.0f} min past its next run "
             f"({job.get('next_run_at')}) with no run in flight.")
@@ -93,8 +112,10 @@ def _deliver_notice(job: dict[str, Any], kind: str, text: str) -> None:
 
 def _flag_stall(job: dict[str, Any], kind: str, now: datetime,
                 notify: Callable[[dict[str, Any], str, str], None],
-                actions: list) -> None:
-    """Record the stall on the job and notify once per episode (no repeat while flagged)."""
+                actions: list, detected_at: Optional[datetime] = None) -> None:
+    """Record the stall on the job and notify once per episode (no repeat while flagged).
+
+    ``detected_at`` is the evidence instant for the kind (a heartbeat flags the file's mtime)."""
     from cron.jobs import update_job
 
     job_id = job["id"]
@@ -109,13 +130,29 @@ def _flag_stall(job: dict[str, Any], kind: str, now: datetime,
         delivered = False
         logger.warning("Stall detector: notice for job %s failed", job_id, exc_info=True)
     update_job(job_id, {
-        "stall_detected_at": now.isoformat(),
+        "stall_detected_at": (detected_at or now).isoformat(),
         "stall_kind": kind,
         "stall_notified_at": now.isoformat() if delivered else None,
     })
     actions.append({"job_id": job_id, "action": "notified" if delivered else "flagged", "kind": kind})
     logger.warning("Stall detector: job '%s' (%s) %s", job.get("name", job_id), job_id,
-                   "paused with no run in flight" if kind == "paused" else "is past its next run with no run in flight")
+                   {"paused": "paused with no run in flight",
+                    "heartbeat": "heartbeat file is stale"}.get(
+                        kind, "is past its next run with no run in flight"))
+
+
+def _check_heartbeat(job: dict[str, Any], now: datetime,
+                     notify: Callable[[dict[str, Any], str, str], None],
+                     actions: list) -> None:
+    """Flag a stale heartbeat file (kind 'heartbeat'); clear when fresh, missing, or unset."""
+    from cron.job_heartbeat import heartbeat_age
+
+    stale = heartbeat_age(job, now)
+    if stale is None:
+        _clear_stall(job, actions)
+        return
+    _age, mtime = stale
+    _flag_stall(job, "heartbeat", now, notify, actions, detected_at=mtime)
 
 
 def _clear_stall(job: dict[str, Any], actions: list) -> None:
@@ -163,10 +200,14 @@ def sweep(now: Optional[datetime] = None,
             continue
         try:
             job = jobs._normalize_job_record(dict(raw))
-            if live.get(job_id):
-                _clear_stall(job, actions)
-                continue
             state = jobs.effective_job_state(job)
+            if live.get(job_id):
+                # A live execution suppresses paused/overdue staleness, never a dead heartbeat.
+                if state == "paused" or state in ("completed", "error") or not job.get("enabled", True):
+                    _clear_stall(job, actions)
+                else:
+                    _check_heartbeat(job, at, notify, actions)
+                continue
             if state == "paused":
                 age = _age_seconds(job.get("paused_at"), at)
                 if age is None:
@@ -205,7 +246,7 @@ def sweep(now: Optional[datetime] = None,
                     and overdue >= _limit("stall_overdue_minutes", DEFAULT_STALL_OVERDUE_MINUTES) * 60):
                 _flag_stall(job, "overdue", at, notify, actions)
             else:
-                _clear_stall(job, actions)
+                _check_heartbeat(job, at, notify, actions)
         except Exception:
             logger.warning("Stall detector: skipped job %s", job_id, exc_info=True)
     return actions

@@ -43,6 +43,7 @@ from cron.jobs_normalize import (
 )
 from cron import jobs_time
 from cron import loop_mode
+from cron import job_heartbeat
 from cron.scheduler_ownership import _claim_owner_is_dead
 from cron import extra_fire, jobs_error_text, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
@@ -1764,6 +1765,10 @@ _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "loop": bool,
     "loop_delay_s": lambda v: None if v in {None, ""} else loop_mode.normalize_loop_delay(v),
     "loop_max_iterations": loop_mode.normalize_loop_max_iterations,
+    # Long-job heartbeat (cron/job_heartbeat.py): the pair is validated on the merged record by
+    # job_heartbeat.apply_update.
+    "heartbeat_path": lambda v: None if v in {None, ""} else job_heartbeat.normalize_heartbeat_path(v),
+    "heartbeat_max_age_s": lambda v: None if v in {None, ""} else job_heartbeat.normalize_heartbeat_max_age(v),
 }
 
 
@@ -1823,6 +1828,8 @@ def create_job(
     loop: Optional[bool] = None,
     loop_delay_s: Optional[int] = None,
     loop_max_iterations: Optional[int] = None,
+    heartbeat_path: Optional[str] = None,
+    heartbeat_max_age_s: Optional[int] = None,
     _paused_draft: Optional[dict[str, str]] = None,
     approve: Optional[Callable[[dict[str, Any]], None]] = None,
     owner_plugin: Optional[str] = None,
@@ -1863,6 +1870,7 @@ def create_job(
     from cron import loop_mode
     loop_on, loop_delay, loop_max = loop_mode.validate_loop_fields(
         loop, loop_delay_s, loop_max_iterations, parsed_schedule.get("kind"))
+    hb_path, hb_max_age = job_heartbeat.validate_heartbeat_fields(heartbeat_path, heartbeat_max_age_s)
     prompt_text = _coerce_job_text(prompt).strip()
     if not prompt_text and not f["script"] and not normalized_skills:
         raise ValueError(EMPTY_PAYLOAD_ERROR)
@@ -1936,6 +1944,9 @@ def create_job(
         job["loop_delay_s"] = loop_delay
         if loop_max is not None:
             job["loop_max_iterations"] = loop_max
+    if hb_path:  # long-job heartbeat (cron/job_heartbeat.py): both fields or neither
+        job["heartbeat_path"] = hb_path
+        job["heartbeat_max_age_s"] = hb_max_age
 
     if approve is not None:
         approve(job)
@@ -2133,6 +2144,8 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     updated = _apply_skill_fields({**job, **updates})
     if {"loop", "loop_delay_s", "loop_max_iterations"}.intersection(updates):
         loop_mode.apply_update(updated, updates)
+    if {"heartbeat_path", "heartbeat_max_age_s"}.intersection(updates):
+        job_heartbeat.apply_update(updated, updates)
     drop_default_mark_on_tool_edit(job, updated)
     _reject_terminal_activation(job, updated, job_id)
     # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
