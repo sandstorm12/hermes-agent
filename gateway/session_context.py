@@ -75,11 +75,17 @@ _CRON_AUTO_DELIVER_PLATFORM = ContextVar("HERMES_CRON_AUTO_DELIVER_PLATFORM", de
 _CRON_AUTO_DELIVER_CHAT_ID = ContextVar("HERMES_CRON_AUTO_DELIVER_CHAT_ID", default=_UNSET)
 _CRON_AUTO_DELIVER_THREAD_ID = ContextVar("HERMES_CRON_AUTO_DELIVER_THREAD_ID", default=_UNSET)
 
+# The run's own cron identity (cron.scheduler._CronRunScope): bridged into tool subprocesses so
+# a command the run issues (e.g. ``hermes cron pause`` of its own job) can name the execution
+# that asked — the own-pause lease in cron/own_pause.py.
+_CRON_JOB_ID = ContextVar("HERMES_CRON_JOB_ID", default=_UNSET)
+_CRON_EXECUTION_ID = ContextVar("HERMES_CRON_EXECUTION_ID", default=_UNSET)
+
 # Legacy env-var name -> ContextVar for get_session_env (_SESSION_ASYNC_DELIVERY deliberately
 # absent: it is a bool capability, read via async_delivery_supported).
 _VAR_MAP = {var.name: var for var in (
     *_SESSION_VARS, _CRON_AUTO_DELIVER_PLATFORM, _CRON_AUTO_DELIVER_CHAT_ID,
-    _CRON_AUTO_DELIVER_THREAD_ID,
+    _CRON_AUTO_DELIVER_THREAD_ID, _CRON_JOB_ID, _CRON_EXECUTION_ID,
 )}
 
 

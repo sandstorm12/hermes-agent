@@ -1155,11 +1155,20 @@ def _action_resume(job: dict[str, Any], a: dict[str, Any]) -> str:
     return tool_error(refused, success=False) if refused else _job_state_result_or_missing(job["id"], updated)
 
 
+def _action_pause(job: dict[str, Any], a: dict[str, Any]) -> str:
+    """Pause. A cron run pausing its OWN job records the execution that asked so the job's
+    terminal state lifts that pause (cron/own_pause.py); anyone else leaves the field unset."""
+    from cron.own_pause import own_pause_execution_id
+    return _job_state_result_or_missing(
+        job["id"], pause_job(job["id"], reason=a["reason"],
+                             by_execution=own_pause_execution_id(job["id"])))
+
+
 _JOB_ACTIONS = {
     "remove": _action_remove, "update": _action_update,
     "run": _action_run, "run_now": _action_run, "trigger": _action_run,
-    "pause": lambda job, a: _job_state_result_or_missing(job["id"], pause_job(job["id"], reason=a["reason"])),
-    "resume": lambda job, a: _action_resume(job, a),
+    "pause": _action_pause,
+    "resume": _action_resume,
     "cancel": _action_cancel,
 }
 

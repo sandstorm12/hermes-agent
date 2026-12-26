@@ -1675,6 +1675,7 @@ def _complete_job_record(job: dict[str, Any]) -> None:
 def _activate_job_record(job: dict[str, Any]) -> None:
     """Clear pause markers in place so *job* is runnable again."""
     job.update(enabled=True, state="scheduled", paused_at=None, paused_reason=None)
+    job.pop("paused_by_execution", None)
     job.pop(SKIP_MISSED_ON_RESUME, None)
 
 
@@ -2164,11 +2165,17 @@ def update_job(job_id: str, updates: dict[str, Any], *,
 
 
 def pause_job(job_id: str, reason: Optional[str] = None, *,
-              skip_missed: bool = False) -> Optional[dict[str, Any]]:
+              skip_missed: bool = False,
+              by_execution: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Pause a job without deleting it. Accepts a job ID or name.
 
     ``skip_missed`` (a transfer's copy, whose occurrences belong to the computer it came from):
     the first resume starts at the next future occurrence instead of keeping an overdue one.
+
+    ``by_execution``: the cron execution that paused its own job (``cron/own_pause.py``). Stored
+    as ``paused_by_execution`` so a terminal state for that execution can lift exactly this pause
+    — a run can no longer leave its own job paused. A pause without it (an operator's) clears the
+    field, so an earlier run's lease can never lift the operator's newer pause.
 
     A job that has finished has nothing to pause. Saying so here keeps the caller from the
     terminal-activation guard in ``update_job``, whose message is about resuming and which a
@@ -2186,6 +2193,7 @@ def pause_job(job_id: str, reason: Optional[str] = None, *,
         "state": "paused",
         "paused_at": _hermes_now().isoformat(),
         "paused_reason": reason,
+        "paused_by_execution": str(by_execution) if by_execution else None,
         **({SKIP_MISSED_ON_RESUME: True} if skip_missed else {}),
     })
 
@@ -2215,6 +2223,7 @@ def plan_resume(job: dict[str, Any]) -> dict[str, Any]:
         "state": "scheduled",
         "paused_at": None,
         "paused_reason": None,
+        "paused_by_execution": None,
         "next_run_at": next_run_at,
         **({SKIP_MISSED_ON_RESUME: None, SKIP_MISSED_RESUMED_AT: _hermes_now().isoformat()}
            if skip_missed else {}),
@@ -2261,6 +2270,7 @@ def trigger_job(job_id: str, extra_prompt: Optional[str] = None) -> Optional[dic
         "state": "scheduled",
         "paused_at": None,
         "paused_reason": None,
+        "paused_by_execution": None,
         "next_run_at": manual_run_at,
         # Run-now intent, so cron expression/TZ repair guards don't treat it as stale state; the
         # overwritten slot comes back at claim time (an extra fire, cron/extra_fire.py).

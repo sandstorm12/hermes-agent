@@ -2206,6 +2206,16 @@ class _CronRunScope:
             record_session_cwd(self.task_id, self.workdir)
         self._cron_session_var = _VAR_MAP["HERMES_CRON_SESSION"]
         self._cron_session_token = None
+        # The run's own identity, bridged into tool subprocesses (gateway.session_context
+        # _VAR_MAP → terminal env): a ``hermes cron pause`` of this job issued from the run
+        # names the execution that asked, so the scheduler can lift that own-pause when the
+        # execution ends (cron/own_pause.py). ContextVars, not os.environ: parallel jobs and
+        # the user's own CLI are untouched.
+        self._cron_identity = (
+            (_VAR_MAP["HERMES_CRON_JOB_ID"], str(job_id)),
+            (_VAR_MAP["HERMES_CRON_EXECUTION_ID"], str(execution_id or job.get("execution_id") or "")),
+        )
+        self._cron_identity_tokens: list = []
         self._non_dispatcher_token = None
         self._spend_token = None
 
@@ -2213,6 +2223,7 @@ class _CronRunScope:
         # Scope cron approval policy; exit() RESETS via token (pinning "" would suppress the legacy
         # os.environ fallback used by standalone entrypoints/tests).
         self._cron_session_token = self._cron_session_var.set("1")
+        self._cron_identity_tokens = [(var, var.set(value)) for var, value in self._cron_identity if value]
         # Mark NOT the kanban worker: a worker's cronjob(action="run") lands here with
         # HERMES_KANBAN_TASK in env, and an unrelated job could close the worker's task. Must be a
         # ContextVar, NOT an os.environ clear (env is shared with the worker heartbeat and
@@ -2230,6 +2241,9 @@ class _CronRunScope:
         clear_session_vars(self._ctx_tokens)  # also clears _SESSION_CWD
         if self._cron_session_token is not None:
             self._cron_session_var.reset(self._cron_session_token)
+        for var, token in self._cron_identity_tokens:
+            var.reset(token)
+        self._cron_identity_tokens = []
         if self._non_dispatcher_token is not None:
             exit_non_dispatcher_owned_context(self._non_dispatcher_token)
         if self._spend_token is not None:

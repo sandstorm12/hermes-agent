@@ -354,6 +354,17 @@ def mark_execution_running(execution_id: str) -> Optional[dict[str, Any]]:
     return record
 
 
+def _after_terminal(record: Optional[dict[str, Any]]) -> None:
+    """A terminal execution row may lift a pause its own run placed (cron/own_pause.py)."""
+    if record is None:
+        return
+    try:
+        from cron.own_pause import lift_own_pause
+        lift_own_pause(record)
+    except Exception:
+        logger.warning("own-pause lift failed for execution %s", record.get("id"), exc_info=True)
+
+
 def finish_execution(
     execution_id: str, *, success: bool, error: Optional[str] = None,
     delivery_outcome: Optional[str] = None, cancelled: bool = False,
@@ -386,6 +397,7 @@ def finish_execution(
         record = _fetch(conn, execution_id)
     _emit_execution_state(record, delivery_outcome=delivery_outcome)
     record_cron_finish(record, delivery_outcome)
+    _after_terminal(record)
     return record
 
 
@@ -439,6 +451,7 @@ def recover_receipted_execution(execution_id, job_id, *, success, error=None, de
         record = _fetch(conn, execution_id)
     _emit_execution_state(record, delivery_outcome=delivery_outcome)
     record_cron_finish(record, delivery_outcome)
+    _after_terminal(record)
     return record
 
 
@@ -606,6 +619,7 @@ def recover_interrupted_executions() -> int:
             _prune_unlocked(conn)
     for record in recovered:
         _emit_execution_state(record)
+        _after_terminal(record)
     return changed
 
 
@@ -661,6 +675,7 @@ def terminalize_dead_owner(execution_id: str, *, reason: str) -> bool:
         record = _fetch(conn, execution_id)
         _prune_unlocked(conn)
     _emit_execution_state(record)
+    _after_terminal(record)
     return True
 
 
@@ -681,6 +696,7 @@ def give_up_execution(execution_id: str, *, reason: str) -> bool:
         record = _fetch(conn, str(execution_id))
         _prune_unlocked(conn)
     _emit_execution_state(record)
+    _after_terminal(record)
     return True
 
 
