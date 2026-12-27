@@ -1270,6 +1270,35 @@ def _fatal_error_json(e: BaseException) -> str:
     return json.dumps(body, ensure_ascii=False)
 
 
+def _record_activity_unit(command: str, session_id: Optional[str], result_json: Optional[str]) -> None:
+    """S2-27: remember a ``systemd-run --user --unit=NAME`` launch for the session's status line.
+
+    ``result_json`` None means the launch was handed to the background (outcome unknown);
+    otherwise the command counts when it exited 0. Best-effort: never raises into a tool call.
+    """
+    try:
+        from agent.activity_status import parse_unit_launch, record_unit
+
+        launch = parse_unit_launch(command)
+        if not launch:
+            return
+        if result_json is not None:
+            try:
+                if json.loads(result_json).get("exit_code") != 0:
+                    return
+            except Exception:
+                return
+        sid = session_id or ""
+        if not sid:
+            from gateway.session_context import get_session_env
+
+            sid = get_session_env("HERMES_SESSION_ID", "")
+        if sid:
+            record_unit(sid, launch["name"], log=launch.get("log") or "")
+    except Exception:
+        pass
+
+
 class _Rejected(Exception):
     """Carries a finished tool-result JSON out of the planning/guard helpers, so
     each early-return site is one ``raise`` instead of an isinstance-checked
@@ -1799,13 +1828,16 @@ def terminal_tool(
                 )
                 if plan.promoted_from_foreground_timeout is not None:
                     result = _with_promoted_note(result, plan.promoted_from_foreground_timeout)
+                _record_activity_unit(command, session_id, None)
                 return _metered(None if _host_local else plan, result)
-            return _metered(None if _host_local else plan, _run_foreground(
+            result = _run_foreground(
                 command, env, plan,
                 task_id=task_id, session_id=session_id, session_key=session_key, cwd_key=cwd_key,
                 workdir=workdir, approval_note=verdict.note, clear_interrupt=verdict.approved_run,
                 metered=not _host_local,
-            ))
+            )
+            _record_activity_unit(command, session_id, result)
+            return _metered(None if _host_local else plan, result)
     except _Rejected as r:
         return r.result_json
     except EnvironmentConnectionError as e:

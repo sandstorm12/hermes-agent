@@ -2015,4 +2015,44 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         await self._run_agent_mark_streamed_delivery(response, turn_ctx)
         register_bubble_cleanup(response, turn_ctx)
         await self._hmwa_persist_unrun_turn(turn_ctx, response)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        self._maybe_start_activity_status(source, session_id, turn_ctx)
         return response
+
+    def _maybe_start_activity_status(self, source: Any, session_id: Optional[str], turn_ctx: TurnContext) -> None:
+        """S2-27: after the turn, watch units this session launched (``display.activity_status``).
+
+        One watcher task per session (a later turn replaces it); the watcher edits one status
+        message every N seconds and stops with a done line. Off by default; never raises.
+        """
+        try:
+            from gateway.activity_status import activity_status_enabled, watch_session_work
+
+            if not activity_status_enabled(self) or not session_id or not getattr(source, "chat_id", None):
+                return
+            adapter = self._delivery_adapter_for(source)
+            if adapter is None:
+                return
+            from agent.activity_status import load
+
+            if not load(session_id):
+                return
+            tasks = getattr(self, "_activity_status_tasks", None)
+            if tasks is None:
+                tasks = {}
+                self._activity_status_tasks = tasks
+            prev = tasks.get(session_id)
+            if prev is not None and not prev.done():
+                prev.cancel()
+            metadata = None
+            try:
+                from gateway.run import _interim_metadata, _non_conversational_metadata
+
+                metadata = _interim_metadata(_non_conversational_metadata(
+                    getattr(turn_ctx, "_status_thread_metadata", None), platform=source.platform))
+            except Exception:
+                metadata = None
+            tasks[session_id] = asyncio.create_task(watch_session_work(
+                session_id, adapter, source.chat_id, metadata=metadata,
+            ))
+        except Exception as e:
+            logger.debug("activity status spawn skipped: %s", e)
