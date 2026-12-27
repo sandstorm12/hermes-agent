@@ -265,7 +265,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
 
     _SHELL_NOISE_SUBSTRINGS = (
         "no job control in this shell", "cannot set terminal process group",
-        "tcsetattr: Inappropriate ioctl for device")
+        "tcsetattr: Inappropriate ioctl for device",
+        # conda init in a login shell prints one such line per broken plugin at startup
+        # (a base env whose pydantic_core lacks ArgsKwargs): shell noise, not command output.
+        "Error while loading conda entry point")
 
     # Class default so registries built via __new__ (tests) still restore on first drain.
     _completions_restored = False
