@@ -29,6 +29,12 @@ A missing ``pipeline.json`` is a no-op (idle ticks stay config-free); a corrupt 
 warning and is left untouched; ``done``/``failed``/``paused`` pipelines are never advanced.
 Notices go to ``deliver`` through the scheduler's normal delivery lane
 (``cron.scheduler._deliver_result``); no ``deliver`` -> no send.
+
+``hermes pipeline add|list|show|pause|resume|rm`` (``hermes_cli/subcommands/pipeline.py``) is
+the model-facing interface over the same store: it validates a declaration, writes it under
+the same lock, and transitions status (a paused declaration is a shadow entry that never
+advances until resumed). The store helpers are ``add_pipeline``, ``list_pipelines``,
+``get_pipeline``, ``pause_pipeline``, ``resume_pipeline`` and ``remove_pipeline``.
 """
 from __future__ import annotations
 
@@ -40,9 +46,10 @@ import re
 import shlex
 import signal
 import subprocess
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -356,14 +363,9 @@ def _save(store: Path, doc: dict) -> None:
     os.replace(tmp, store)
 
 
-def sweep(now: Optional[datetime] = None,
-          notify: Optional[Callable[[dict, str, bool], None]] = None,
-          store: Optional[Path] = None) -> list[dict]:
-    """One pipeline pass; returns the actions taken. ``now``/``notify``/``store`` are injectable."""
-    _reap()
-    path = Path(store) if store is not None else store_path()
-    if not path.is_file():
-        return []
+@contextmanager
+def _locked(path: Path) -> Iterator[None]:
+    """Exclusive flock beside the store; the sweep and the CLI take the same lock."""
     lock_path = path.with_name(LOCK_NAME)
     try:
         lock_fh = open(lock_path, "a+")
@@ -376,6 +378,24 @@ def sweep(now: Optional[datetime] = None,
             lock_fh.close()
             lock_fh = None
     try:
+        yield
+    finally:
+        if lock_fh is not None:
+            try:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                lock_fh.close()
+
+
+def sweep(now: Optional[datetime] = None,
+          notify: Optional[Callable[[dict, str, bool], None]] = None,
+          store: Optional[Path] = None) -> list[dict]:
+    """One pipeline pass; returns the actions taken. ``now``/``notify``/``store`` are injectable."""
+    _reap()
+    path = Path(store) if store is not None else store_path()
+    if not path.is_file():
+        return []
+    with _locked(path):
         doc = _load(path)
         if doc is None:
             return []
@@ -397,9 +417,225 @@ def sweep(now: Optional[datetime] = None,
         if changed:
             _save(path, doc)
         return actions
-    finally:
-        if lock_fh is not None:
-            try:
-                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
-            finally:
-                lock_fh.close()
+
+
+# --- declaration interface (hermes pipeline) ------------------------------------------------
+
+class PipelineError(ValueError):
+    """A declaration or store operation was refused; the message is shown to the caller."""
+
+
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _default_now(now: Optional[datetime]) -> datetime:
+    if now is not None:
+        return now
+    from hermes_time import now as _hermes_now
+
+    return _hermes_now()
+
+
+def validate_pipeline(spec: Any) -> list[str]:
+    """Reasons ``spec`` cannot be declared; an empty list means valid."""
+    errors: list[str] = []
+    if not isinstance(spec, dict):
+        return ["a pipeline spec must be a JSON object"]
+    pid = spec.get("id")
+    if not isinstance(pid, str) or not pid.strip():
+        errors.append("missing string 'id'")
+    elif not _ID_RE.match(pid):
+        errors.append(f"id {pid!r} must match [A-Za-z0-9][A-Za-z0-9._-]*")
+    stages = spec.get("stages")
+    if not isinstance(stages, list) or not stages:
+        errors.append("'stages' must be a non-empty list")
+        stages = []
+    names: set[str] = set()
+    for i, stage in enumerate(stages):
+        where = f"stage {i}"
+        if not isinstance(stage, dict):
+            errors.append(f"{where} must be an object")
+            continue
+        name = stage.get("name", f"stage{i + 1}")
+        where = f"stage {i} ({name})"
+        if not isinstance(name, str) or not name.strip():
+            errors.append(f"{where} has an empty name")
+        elif name in names:
+            errors.append(f"{where}: duplicate stage name")
+        else:
+            names.add(name)
+        run = stage.get("run")
+        if isinstance(run, str):
+            run_ok = bool(run.strip())
+        else:
+            run_ok = (isinstance(run, list) and bool(run)
+                      and all(isinstance(a, str) and a for a in run))
+        if not run_ok:
+            errors.append(f"{where}: 'run' must be a non-empty argv list or command string")
+        done = stage.get("done")
+        if done is not None:
+            if not isinstance(done, str) or not done:
+                errors.append(f"{where}: 'done' must be a non-empty regex string")
+            else:
+                try:
+                    re.compile(done)
+                except re.error as exc:
+                    errors.append(f"{where}: 'done' regex does not compile: {exc}")
+        timeout = stage.get("timeout_s")
+        if timeout is not None and (
+            isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0
+        ):
+            errors.append(f"{where}: 'timeout_s' must be a positive number")
+    max_attempts = spec.get("max_attempts")
+    if max_attempts is not None and (
+        isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or max_attempts < 1
+    ):
+        errors.append("'max_attempts' must be an integer >= 1")
+    return errors
+
+
+def _normalize_spec(spec: dict) -> dict:
+    out = dict(spec)
+    out["stages"] = [
+        {**stage, "name": stage.get("name", f"stage{i + 1}")}
+        for i, stage in enumerate(spec.get("stages") or [])
+    ]
+    return out
+
+
+def _store_file(store: Optional[Path]) -> Path:
+    return Path(store) if store is not None else store_path()
+
+
+def _load_doc_or_raise(path: Path) -> dict:
+    doc = _load(path)
+    if doc is None:
+        raise PipelineError(f"store {path} is not a valid pipeline store — left untouched")
+    return doc
+
+
+def add_pipeline(spec: dict, *, replace: bool = False, paused: bool = False,
+                 now: Optional[datetime] = None, store: Optional[Path] = None) -> dict:
+    """Write one declaration: status ``running`` (or ``paused`` for a shadow entry)."""
+    errors = validate_pipeline(spec)
+    if errors:
+        raise PipelineError("; ".join(errors))
+    path = _store_file(store)
+    now = _default_now(now)
+    with _locked(path):
+        if path.is_file():
+            doc = _load_doc_or_raise(path)
+        else:
+            doc = {"version": 1, "pipelines": []}
+        entry = _normalize_spec(spec)
+        pid = entry["id"]
+        existing = next((p for p in doc["pipelines"]
+                         if isinstance(p, dict) and p.get("id") == pid), None)
+        if existing is not None and not replace:
+            raise PipelineError(
+                f"pipeline '{pid}' already declared (status="
+                f"{existing.get('status', 'running')}) — use --replace")
+        stamp = now.isoformat()
+        entry.update({
+            "status": "paused" if paused else "running",
+            "cursor": 0,
+            "attempts": 0,
+            "runtime": {},
+            "max_attempts": int(entry.get("max_attempts") or DEFAULT_MAX_ATTEMPTS),
+            "created_at": stamp,
+            "updated_at": stamp,
+        })
+        entry["history"] = [{"ts": stamp,
+                             "event": "replaced" if existing is not None else "declared"}]
+        if existing is not None:
+            doc["pipelines"] = [p for p in doc["pipelines"]
+                                if not (isinstance(p, dict) and p.get("id") == pid)]
+        doc["pipelines"].append(entry)
+        doc.setdefault("version", 1)
+        _save(path, doc)
+        return entry
+
+
+def list_pipelines(*, store: Optional[Path] = None) -> list[dict]:
+    """Every declared pipeline ([] when the store does not exist yet)."""
+    path = _store_file(store)
+    if not path.is_file():
+        return []
+    return [p for p in _load_doc_or_raise(path)["pipelines"] if isinstance(p, dict)]
+
+
+def get_pipeline(pid: str, *, store: Optional[Path] = None) -> Optional[dict]:
+    """One declared pipeline, or None when the store or the id is absent."""
+    for p in list_pipelines(store=store):
+        if p.get("id") == pid:
+            return p
+    return None
+
+
+def _transition(pid: str, action: str, *, now: Optional[datetime] = None,
+                store: Optional[Path] = None) -> dict:
+    path = _store_file(store)
+    now = _default_now(now)
+    if not path.is_file():
+        raise PipelineError(f"no pipeline store at {path}")
+    with _locked(path):
+        doc = _load_doc_or_raise(path)
+        p = next((x for x in doc["pipelines"]
+                  if isinstance(x, dict) and x.get("id") == pid), None)
+        if p is None:
+            raise PipelineError(f"no pipeline '{pid}'")
+        status = p.get("status", "running")
+        if action == "pause":
+            if status != "running":
+                raise PipelineError(f"pipeline '{pid}' is {status}, not running — nothing to pause")
+            p["status"] = "paused"
+        else:
+            if status == "paused":
+                p["status"] = "running"
+            elif status == "failed":
+                # retry the failed stage from scratch: clears the dead attempt's runtime marker
+                p["status"] = "running"
+                p["attempts"] = 0
+                p["runtime"] = {}
+            elif status == "running":
+                raise PipelineError(f"pipeline '{pid}' is already running")
+            else:
+                raise PipelineError(f"pipeline '{pid}' is {status} — declare a new one with --replace")
+        p["updated_at"] = now.isoformat()
+        _history(p, "paused" if action == "pause" else "resumed", now)
+        _save(path, doc)
+        return p
+
+
+def pause_pipeline(pid: str, *, now: Optional[datetime] = None,
+                   store: Optional[Path] = None) -> dict:
+    """Stop a running chain advancing (a stage already running keeps running)."""
+    return _transition(pid, "pause", now=now, store=store)
+
+
+def resume_pipeline(pid: str, *, now: Optional[datetime] = None,
+                    store: Optional[Path] = None) -> dict:
+    """Resume a paused chain, or retry a failed one from its failed stage."""
+    return _transition(pid, "resume", now=now, store=store)
+
+
+def remove_pipeline(pid: str, *, force: bool = False,
+                    store: Optional[Path] = None) -> dict:
+    """Delete one declaration; a running entry needs ``force`` (its stage keeps running)."""
+    path = _store_file(store)
+    if not path.is_file():
+        raise PipelineError(f"no pipeline store at {path}")
+    with _locked(path):
+        doc = _load_doc_or_raise(path)
+        p = next((x for x in doc["pipelines"]
+                  if isinstance(x, dict) and x.get("id") == pid), None)
+        if p is None:
+            raise PipelineError(f"no pipeline '{pid}'")
+        if p.get("status", "running") == "running" and not force:
+            raise PipelineError(
+                f"pipeline '{pid}' is running — `hermes pipeline rm {pid} --force` removes the "
+                "entry anyway (a stage process it started keeps running)")
+        doc["pipelines"] = [x for x in doc["pipelines"]
+                            if not (isinstance(x, dict) and x.get("id") == pid)]
+        _save(path, doc)
+        return p
