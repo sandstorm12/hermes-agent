@@ -31,6 +31,7 @@ from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.memory_delta import stage_memory_note, wire_content, without_memory_note
 from agent.task_reminders import stage_task_reminder_note
+from agent.live_sessions import stage_live_sessions_note
 from agent.skills_index_delta import stage_skills_index_note
 from agent.review_signals import load_skill_review_count, memory_review_due
 from agent.stream_diag import turn_trace_mark
@@ -1206,6 +1207,7 @@ def _merge_gateway_notes(
                           consume_surface_switch_note(agent), consume_skills_index_note(agent),
                           consume_cron_session_notes(agent, turn_start_session_id),
                           _pop_turn_note(agent, "_task_reminder_note"),
+                          _pop_turn_note(agent, "_live_sessions_note"),
                           "" if isinstance(_gw_turn_content, list) else _pop_turn_note(agent, "_memory_note")) if part
     )
     if not _turn_notes:
@@ -1769,6 +1771,7 @@ def build_turn_context(
     stage_skills_index_note(agent, active_system_prompt, messages)
     stage_memory_note(agent, active_system_prompt, messages)
     stage_task_reminder_note(agent, active_system_prompt, original_user_message)
+    stage_live_sessions_note(agent, turn_start_session_id)
     from agent.voice_turn_route import voice_turn_note
     spoken_reply_note = voice_turn_note(agent)
     plugin_user_context = _merge_gateway_notes(
