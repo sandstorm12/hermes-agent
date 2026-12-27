@@ -1220,6 +1220,9 @@ def _apply_agent_section(agent, _agent_cfg):
     # S2-23a live-sessions awareness note: another apparently-active session on this profile
     # rides the user message of the turn (agent/live_sessions.py). Off by default.
     agent._live_sessions = bool(_agent_section.get("live_sessions", False))
+    # S2-26 work claims: the work_claim tool + a short standing instruction (claim intended
+    # edit paths before writing; disclose a conflict before overlapping edits). Off by default.
+    agent._work_claims = bool(_agent_section.get("work_claims", False))
     # Warm the probe (~0.5s of subprocesses) off-thread so the first prompt build finds it cached.
     if agent._environment_probe:
         with suppress(Exception):

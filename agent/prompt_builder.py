@@ -470,6 +470,19 @@ PARALLEL_TOOL_CALL_GUIDANCE = (
     "read a file before you can patch it). When in doubt and the calls are independent, batch them."
 )
 
+# Work-claims guidance (S2-26, gated by agent.work_claims): a session that intends to edit
+# files claims the paths first so a second session on the same profile sees the overlap.
+# One short standing instruction — the tool schema carries the details. Not shipped unless
+# the flag is on.
+WORK_CLAIMS_GUIDANCE = (
+    "# Work claims\n"
+    "When you intend to edit files, call work_claim(action='claim', paths=[...]) with the paths "
+    "you plan to change before your first write, and release the claim "
+    "(work_claim(action='release')) when the work is done or abandoned. If the claim reports "
+    "that another session holds an overlapping path, tell the user about the conflict and "
+    "coordinate before editing those paths. Claims are advisory — they never block a write."
+)
+
 # Gemini/Gemma-specific operational guidance, adapted from OpenCode's gemini.txt.
 # Injected alongside FOLLOW_THROUGH_GUIDANCE when the model is Gemini or Gemma.
 GOOGLE_MODEL_OPERATIONAL_GUIDANCE = (
