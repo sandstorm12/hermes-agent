@@ -92,6 +92,19 @@ def _stall_sweep(_sched) -> None:
         _sched.logger.warning("Stall detector failed: %s", exc)
 
 
+def _pipeline_sweep(_sched) -> None:
+    """S2-22: declared multi-stage pipelines advance themselves — the current stage's done
+    predicate -> the next stage starts; a stage that ends without it is retried, then the
+    pipeline is marked failed with one notice. The tick is the resident checker."""
+    try:
+        from cron.pipeline import sweep
+        actions = sweep()
+        if actions:
+            _sched.logger.info("Pipeline sweep: %s", actions)
+    except Exception as exc:
+        _sched.logger.warning("Pipeline sweep failed: %s", exc)
+
+
 def _pre_dispatch_housekeeping(_sched, headless: bool) -> None:
     """Admission reconcile, legacy upgrade drain and dead-owner reap, run under the tick lock
     before due jobs are read."""
@@ -222,4 +235,5 @@ def _tick_admitted(
         return sum(_results)
     finally:
         _stall_sweep(_sched)
+        _pipeline_sweep(_sched)
         _sched._release_tick_lock(lock_fd)
