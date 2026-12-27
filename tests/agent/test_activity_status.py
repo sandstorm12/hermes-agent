@@ -229,3 +229,52 @@ def test_record_activity_unit_hook(tmp_path, monkeypatch):
     assert a.load("sess-h2") == []
     _record_activity_unit("ls", "sess-h", '{"exit_code": 0}')
     assert len(a.load("sess-h")) == 1
+
+
+def test_spawn_helper_flag_and_work(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    import types
+
+    from agent import activity_status as a
+    from gateway.run_turn import GatewayTurnMixin
+
+    class _Res:
+        success = True
+        message_id = "m1"
+
+    class _Ad:
+        async def send(self, chat_id, text, metadata=None):
+            return _Res()
+
+        async def edit_message(self, chat_id, message_id, text):
+            return _Res()
+
+    class _Runner:
+        def __init__(self, flag):
+            self.config = {"display": {"activity_status": flag}}
+            self.adapter = _Ad()
+
+        def _delivery_adapter_for(self, source):
+            return self.adapter
+
+    source = types.SimpleNamespace(chat_id="chat-1", platform=None)
+    turn_ctx = types.SimpleNamespace(_status_thread_metadata=None)
+
+    async def run(flag, sid):
+        r = _Runner(flag)
+        GatewayTurnMixin._maybe_start_activity_status(r, source, sid, turn_ctx)
+        tasks = getattr(r, "_activity_status_tasks", {})
+        task = tasks.get(sid)
+        if task is not None:
+            await asyncio.sleep(0.05)
+            if not task.done():
+                task.cancel()
+        return task
+
+    import time
+
+    a.record_unit("sess-on", "lab-on", now=time.time())
+    t = asyncio.run(run(True, "sess-on"))
+    assert t is not None
+    assert asyncio.run(run(False, "sess-on")) is None
+    assert asyncio.run(run(True, "sess-none")) is None
