@@ -103,3 +103,23 @@ def test_conflicts_note_names_session_and_path(tmp_path):
         now=1060.0)
     assert "sess-abcdef1" in note and "/w/src/a.py" in note and "1 min ago" in note
     assert wc.conflicts_note([]) == ""
+
+
+def test_auto_claim_publishes_without_conflict(tmp_path):
+    db = _db(tmp_path)
+    note = wc.auto_claim(db, "sess-a", ["/w/src/a.py"], cwd="/w", now=1000.0)
+    assert note == ""
+    assert [c["session_id"] for c in wc.active_claims(db, now=1000.0)] == ["sess-a"]
+
+
+def test_auto_claim_conflict_returns_note_and_does_not_publish(tmp_path):
+    db = _db(tmp_path)
+    wc.claim(db, "sess-other", ["/w/src/a.py"], now=1000.0)
+    note = wc.auto_claim(db, "sess-b", ["/w/src/a.py"], cwd="/w", now=1010.0)
+    assert "sess-other" in note and "/w/src/a.py" in note
+    assert [c["session_id"] for c in wc.active_claims(db, now=1010.0)] == ["sess-other"]
+
+
+def test_auto_claim_needs_session_and_tolerates_bad_db(tmp_path):
+    assert wc.auto_claim(str(tmp_path / "state.db"), "", ["/w/a.py"], now=1000.0) == ""
+    assert wc.auto_claim(str(tmp_path / "nope" / "x.db"), "s", ["/w/a.py"], now=1000.0) == ""

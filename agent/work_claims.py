@@ -199,3 +199,22 @@ def conflicts_note(conflicts: list[dict], *, now: float | None = None) -> str:
     more = f" (+{len(conflicts) - 3} more)" if len(conflicts) > 3 else ""
     return ("another session already claims an overlapping path: " + "; ".join(bits) + more
             + " — disclose it and coordinate before editing, or continue anyway")
+
+
+def auto_claim(db_path: str, session_id: str, paths: Iterable[str], *, cwd: str = "",
+               now: float | None = None) -> str:
+    """S2-26d: record this session's claim on the path(s) an edit tool just wrote. Returns the
+    advisory conflict note when another session holds an overlapping active claim (the claim
+    is then not published, the same as ``claim()``), else "". Never raises."""
+    if not session_id:
+        return ""
+    try:
+        res = claim(db_path, session_id, paths, cwd=cwd, now=now)
+    except Exception:
+        return ""
+    if not isinstance(res, dict) or not res.get("ok"):
+        return ""
+    conflicts = res.get("conflicts") or []
+    if not conflicts:
+        return ""
+    return conflicts_note(conflicts, now=now)

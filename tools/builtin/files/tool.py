@@ -1658,6 +1658,43 @@ def _handle_read_file(args, **kw):
     return read_file_tool(path=args.get("path", ""), offset=args.get("offset", 1), limit=args.get("limit", DEFAULT_READ_LIMIT), task_id=tid)
 
 
+def _work_claim_after_write(paths, session_id):
+    """S2-26d: with agent.work_claims on, record the claim on the path(s) an edit tool just
+    wrote. Returns the conflict note when another session holds an overlapping claim, else ""."""
+    if not paths:
+        return ""
+    try:
+        from hermes_cli.config import cfg_get, load_config_readonly
+        if not cfg_get(load_config_readonly() or {}, "agent", "work_claims", default=False):
+            return ""
+        from agent.work_claims import auto_claim
+        from agent.runtime_cwd import resolve_context_cwd
+        from hermes_constants import get_hermes_home
+        sid = session_id or ""
+        if not sid:
+            from gateway.session_context import get_session_env
+            sid = get_session_env("HERMES_SESSION_ID", "")
+        cwd = str(resolve_context_cwd() or "")
+        return auto_claim(str(get_hermes_home() / "state.db"), sid, paths, cwd=cwd)
+    except Exception:
+        return ""
+
+
+def _with_claim_note(out, note):
+    """Append the work-claim conflict note to a successful tool result (a JSON dict gains a
+    work_claim_note key; a plain string gets the note appended)."""
+    if not note or not isinstance(out, str):
+        return out
+    try:
+        data = json.loads(out)
+        if isinstance(data, dict) and not data.get("error"):
+            data["work_claim_note"] = note
+            return json.dumps(data, ensure_ascii=False)
+        return out
+    except ValueError:
+        return out + "\n" + note
+
+
 def _handle_write_file(args, **kw):
     tid = kw.get("task_id") or "default"
     if not args.get("path") or not isinstance(args.get("path"), str):
@@ -1680,11 +1717,12 @@ def _handle_write_file(args, **kw):
         )
     from hermes_cli.observability.shared_metrics_harness import record_file_edit
 
-    return record_file_edit("write_file", "whole_file", lambda: _owned(kw.get("session_id") or tid, write_file_tool,
+    out = record_file_edit("write_file", "whole_file", lambda: _owned(kw.get("session_id") or tid, write_file_tool,
         path=args["path"], content=args["content"], task_id=tid,
         cross_profile=bool(args.get("cross_profile", False)),
         session_id=kw.get("session_id"),
     ))
+    return _with_claim_note(out, _work_claim_after_write([args["path"]], kw.get("session_id") or ""))
 
 
 def _owned(owner: str, fn, **call_kwargs):
@@ -1700,13 +1738,19 @@ def _handle_patch(args, **kw):
 
     tid = kw.get("task_id") or "default"
     shape = patch_shape(args)
-    return record_file_edit("patch", shape.value if shape else "replace", lambda: _owned(kw.get("session_id") or tid, patch_tool,
+    out = record_file_edit("patch", shape.value if shape else "replace", lambda: _owned(kw.get("session_id") or tid, patch_tool,
         mode=args.get("mode"), path=args.get("path"),
         old_string=args.get("old_string"), new_string=args.get("new_string"),
         replace_all=args.get("replace_all", False), patch=args.get("patch"), task_id=tid,
         cross_profile=bool(args.get("cross_profile", False)),
         session_id=kw.get("session_id"),
     ))
+    paths = [args["path"]] if isinstance(args.get("path"), str) and args.get("path") else []
+    if not paths and args.get("patch"):
+        got = _collect_v4a_header_paths(args.get("patch") or "")
+        if isinstance(got, tuple):
+            paths = list(got[0])
+    return _with_claim_note(out, _work_claim_after_write(paths, kw.get("session_id") or ""))
 
 
 def _handle_search_files(args, **kw):

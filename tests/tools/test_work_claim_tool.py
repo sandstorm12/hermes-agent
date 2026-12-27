@@ -67,3 +67,13 @@ def test_schema_shape_is_registered():
     assert props["action"]["enum"] == ["claim", "release"]
     assert "paths" in props and props["paths"]["type"] == "array"
     assert sch["parameters"]["required"] == ["action"]
+
+
+def test_with_claim_note_attaches_only_to_successful_json():
+    from tools.builtin.files import tool as ft
+    out = ft._with_claim_note('{"success": true, "verified": true}', "another session claims a.py")
+    assert json.loads(out)["work_claim_note"] == "another session claims a.py"
+    assert json.loads(out)["success"] is True
+    assert ft._with_claim_note('{"error": "x"}', "note") == '{"error": "x"}'
+    assert ft._with_claim_note("plain", "note") == "plain\nnote"
+    assert ft._with_claim_note("{}", "") == "{}"
