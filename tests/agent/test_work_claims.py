@@ -1,0 +1,105 @@
+"""Work claims (S2-26): claim/release, path overlap on component boundaries, expiry,
+conflict returns without publishing by default, BEGIN IMMEDIATE check+publish."""
+import sqlite3
+
+import agent.work_claims as wc
+
+
+def _db(tmp_path):
+    return str(tmp_path / "state.db")
+
+
+def test_conflict_is_returned_and_not_published_by_default(tmp_path):
+    db = _db(tmp_path)
+    a = wc.claim(db, "sess-a", ["/w/src/a.py"], now=1000.0)
+    assert a["ok"] and a["conflicts"] == [] and a["published"] is True
+    b = wc.claim(db, "sess-b", ["/w/src/a.py"], now=1010.0)
+    assert b["ok"] and b["published"] is False
+    assert len(b["conflicts"]) == 1
+    assert b["conflicts"][0]["session_id"] == "sess-a"
+    assert b["conflicts"][0]["paths"] == ["/w/src/a.py"]
+    assert [c["session_id"] for c in wc.active_claims(db, now=1010.0)] == ["sess-a"]
+
+
+def test_force_publishes_despite_conflict(tmp_path):
+    db = _db(tmp_path)
+    wc.claim(db, "sess-a", ["/w/src/a.py"], now=1000.0)
+    b = wc.claim(db, "sess-b", ["/w/src/a.py"], now=1010.0, force=True)
+    assert b["published"] is True and b["conflicts"]
+    assert [c["session_id"] for c in wc.active_claims(db, now=1010.0)] == ["sess-a", "sess-b"]
+
+
+def test_self_replacement_keeps_one_row(tmp_path):
+    db = _db(tmp_path)
+    wc.claim(db, "sess-a", ["/w/src/a.py"], now=1000.0)
+    r = wc.claim(db, "sess-a", ["/w/src/b.py"], now=1010.0)
+    assert r["ok"] and r["conflicts"] == []
+    rows = wc.active_claims(db, now=1010.0)
+    assert len(rows) == 1 and rows[0]["paths"] == ["/w/src/b.py"]
+
+
+def test_expiry_boundary(tmp_path):
+    db = _db(tmp_path)
+    wc.claim(db, "sess-a", ["/w/src/a.py"], ttl_s=100.0, now=1000.0)
+    assert len(wc.active_claims(db, now=1099.0)) == 1
+    assert wc.active_claims(db, now=1100.0) == []
+    b = wc.claim(db, "sess-b", ["/w/src/a.py"], now=1100.0)
+    assert b["conflicts"] == [] and b["published"] is True
+
+
+def test_release_stops_conflicts(tmp_path):
+    db = _db(tmp_path)
+    wc.claim(db, "sess-a", ["/w/src/a.py"], now=1000.0)
+    assert wc.release(db, "sess-a", now=1005.0)["released"] is True
+    b = wc.claim(db, "sess-b", ["/w/src/a.py"], now=1010.0)
+    assert b["conflicts"] == [] and b["published"] is True
+    assert wc.release(db, "sess-a", now=1011.0)["released"] is False
+
+
+def test_component_boundary_not_prefix(tmp_path):
+    db = _db(tmp_path)
+    wc.claim(db, "sess-a", ["/w/src/a"], now=1000.0)
+    assert wc.claim(db, "sess-b", ["/w/src/ab"], now=1010.0)["conflicts"] == []
+    hit = wc.claim(db, "sess-c", ["/w/src/a/x.py"], now=1020.0)
+    assert hit["conflicts"] and hit["conflicts"][0]["session_id"] == "sess-a"
+
+
+def test_relative_path_resolves_against_claimant_cwd(tmp_path):
+    db = _db(tmp_path)
+    a = wc.claim(db, "sess-a", ["src/a.py"], cwd="/w/proj", now=1000.0)
+    assert a["paths"] == ["/w/proj/src/a.py"]
+    b = wc.claim(db, "sess-b", ["/w/proj/src/a.py"], now=1010.0)
+    assert b["conflicts"] and b["conflicts"][0]["session_id"] == "sess-a"
+
+
+def test_unrelated_paths_and_dedup(tmp_path):
+    db = _db(tmp_path)
+    a = wc.claim(db, "sess-a", ["/w/src/a.py", "/w/src/a.py", "/w/src/./a.py"], now=1000.0)
+    assert a["paths"] == ["/w/src/a.py"]
+    assert wc.claim(db, "sess-b", ["/w/other/z.py"], now=1010.0)["conflicts"] == []
+
+
+def test_too_many_paths_refused(tmp_path):
+    db = _db(tmp_path)
+    r = wc.claim(db, "sess-a", [f"/w/f{i}.py" for i in range(wc.MAX_PATHS + 1)], now=1000.0)
+    assert r["ok"] is False and "too many" in r["error"]
+
+
+def test_no_table_reader_is_empty(tmp_path):
+    assert wc.active_claims(_db(tmp_path), now=1000.0) == []
+
+
+def test_conflict_rows_are_deterministically_sorted(tmp_path):
+    db = _db(tmp_path)
+    wc.claim(db, "sess-z", ["/w/src/a.py"], now=1000.0)
+    wc.claim(db, "sess-b", ["/w/src/a.py"], now=1000.0, force=True)
+    r = wc.claim(db, "sess-c", ["/w/src/a.py"], now=1010.0)
+    assert [c["session_id"] for c in r["conflicts"]] == ["sess-b", "sess-z"]
+
+
+def test_conflicts_note_names_session_and_path(tmp_path):
+    note = wc.conflicts_note(
+        [{"session_id": "sess-abcdef123456", "paths": ["/w/src/a.py"], "acquired_at": 1000.0}],
+        now=1060.0)
+    assert "sess-abcdef1" in note and "/w/src/a.py" in note and "1 min ago" in note
+    assert wc.conflicts_note([]) == ""
