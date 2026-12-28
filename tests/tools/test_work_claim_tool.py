@@ -84,6 +84,7 @@ def test_terminal_claim_hook_is_safe_and_gated(tmp_path):
     import tools.terminal_tool as tt
     res = json.dumps({"output": "", "exit_code": 0, "error": None}, ensure_ascii=False)
     assert tt._claim_note_after_terminal("echo x >> /w/a.py", "sess-a", res) == res
+    assert tt._claim_note_after_terminal("sed -i 's/a/b/' /w/a.py", "sess-a", res) == res
     assert tt._claim_note_after_terminal("echo x >> /w/a.py", "sess-a", None) is None
     assert tt._claim_note_after_terminal("ls -la", "sess-a", res) == res
     bad = json.dumps({"output": "boom", "exit_code": 2, "error": None})

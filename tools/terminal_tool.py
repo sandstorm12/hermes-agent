@@ -1300,18 +1300,22 @@ def _record_activity_unit(command: str, session_id: Optional[str], result_json: 
 
 
 def _claim_note_after_terminal(command: str, session_id: Optional[str], result_json: Optional[str]) -> Optional[str]:
-    """S2-28: with ``agent.work_claims`` on, auto-claim the paths a foreground command wrote
-    by shell redirection (``>``, ``>>``) when it exited 0 and attach the conflict note to the
-    tool result (``work_claim_note``). Best-effort: never raises into a tool call.
+    """S2-28 / S2-31: with ``agent.work_claims`` on, auto-claim the paths a foreground command
+    wrote by shell redirection (``>``, ``>>``) or edited in place (``sed -i``, ``tee``,
+    ``cp``, ``mv``) when it exited 0 and attach the conflict note to the tool result
+    (``work_claim_note``). Best-effort: never raises into a tool call.
 
     Relative targets resolve against the cwd the command finished in (the result's ``cwd``
     field when it changed directory) before falling back to the session cwd in ``claim``."""
     try:
         if not result_json:
             return result_json
-        from agent.work_claims import redirect_paths
+        from agent.work_claims import redirect_paths, shell_edit_paths
 
         paths = redirect_paths(command)
+        for p in shell_edit_paths(command):
+            if p not in paths:
+                paths.append(p)
         if not paths:
             return result_json
         try:

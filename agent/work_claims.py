@@ -276,6 +276,155 @@ def redirect_paths(command: str) -> list[str]:
     return out
 
 
+# S2-31: shell edits beyond redirects — sed -i, tee, cp, mv
+
+_CMD_SPLIT = frozenset({";", "|", "||", "&&", "&"})
+
+
+def _simple_commands(tokens: list[str]) -> list[list[str]]:
+    """Split a shlex token list (punctuation_chars='><&|;') on command separators."""
+    cmds: list[list[str]] = []
+    cur: list[str] = []
+    for tok in tokens:
+        if tok in _CMD_SPLIT:
+            if cur:
+                cmds.append(cur)
+                cur = []
+        else:
+            cur.append(tok)
+    if cur:
+        cmds.append(cur)
+    return cmds
+
+
+def _sed_targets(args: list[str]) -> list[str]:
+    """Files a ``sed -i`` command edits in place; [] when there is no in-place flag.
+
+    ``-i`` / ``-i.bak`` / ``-i ''`` (macOS) / ``--in-place`` all count; short-flag clusters
+    (``-ni``) count too. The script argument is skipped — the value of ``-e``/``-f`` or the
+    first non-option argument when neither is used (so ``sed -i 's/a/b/' f`` yields ``f``).
+    """
+    inplace = False
+    has_expr = False
+    script_seen = False
+    files: list[str] = []
+    i, n = 0, len(args)
+    while i < n:
+        a = args[i]
+        if a == "--":
+            i += 1
+            break
+        if a in ("-e", "--expression", "-f", "--file"):
+            has_expr = True
+            i += 2
+            continue
+        if a.startswith(("--expression=", "--file=")) or \
+                (a.startswith(("-e", "-f")) and len(a) > 2 and not a.startswith("--")):
+            has_expr = True
+            i += 1
+            continue
+        if a.startswith("--in-place"):
+            inplace = True
+            i += 1
+            continue
+        if a.startswith("-") and not a.startswith("--") and a != "-":
+            if "i" in a[1:]:
+                inplace = True
+                if a == "-i" and i + 1 < n and args[i + 1] == "":
+                    i += 2  # macOS form: -i '' <script> <files>
+                    continue
+        if a.startswith("-") and a != "-":
+            i += 1
+            continue
+        if not script_seen and not has_expr:
+            script_seen = True
+            i += 1
+            continue
+        files.append(a)
+        i += 1
+    if not inplace:
+        return []
+    files.extend(args[i:])
+    return files
+
+
+def shell_edit_paths(command: str) -> list[str]:
+    """S2-31: the paths a shell command edits in place through ``sed -i``, ``tee``, ``cp`` or
+    ``mv`` — for auto-claim after a terminal command (S2-28 handles simple redirections).
+
+    Conservative like ``redirect_paths``: ``shlex`` tokenises the line, everything from the
+    first ``<<`` on is ignored (heredoc bodies are data), the text splits into simple commands
+    on ``; | || && &``, and per command only the known edit verbs count — ``sed`` with an
+    in-place flag (files after the script), ``tee`` (its non-option arguments), ``cp`` / ``mv``
+    (the destination: the operand given to ``-t``, else the last operand when there are two or
+    more). Empty, ``-`` and ``/dev/*`` targets are skipped; order kept, de-duplicated.
+    """
+    if not isinstance(command, str) or not command.strip():
+        return []
+    text = command
+    cut = text.find("<<")
+    if cut >= 0:
+        text = text[:cut]
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars="><&|;")
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError:
+        return []
+    out: list[str] = []
+    for cmd in _simple_commands(tokens):
+        i = 0
+        while i < len(cmd) and (cmd[i] in ("sudo", "env", "command", "nohup") or
+                                ("=" in cmd[i] and not cmd[i].startswith("-") and
+                                 cmd[i].split("=", 1)[0].isidentifier())):
+            i += 1
+        if i >= len(cmd):
+            continue
+        word = os.path.basename(cmd[i])
+        args = cmd[i + 1:]
+        targets: list[str] = []
+        if word == "sed":
+            targets = _sed_targets(args)
+        elif word == "tee":
+            j = 0
+            while j < len(args):
+                a = args[j]
+                if a == "--":
+                    targets.extend(args[j + 1:])
+                    break
+                if not (a.startswith("-") and a != "-"):
+                    targets.append(a)
+                j += 1
+        elif word in ("cp", "mv"):
+            target_dir = ""
+            operands: list[str] = []
+            j = 0
+            while j < len(args):
+                a = args[j]
+                if a == "--":
+                    operands.extend(args[j + 1:])
+                    break
+                if a in ("-t", "--target-directory"):
+                    if j + 1 < len(args):
+                        target_dir = args[j + 1]
+                        j += 1
+                elif a.startswith("--target-directory="):
+                    target_dir = a.split("=", 1)[1]
+                elif not (a.startswith("-") and a != "-"):
+                    operands.append(a)
+                j += 1
+            if target_dir:
+                targets = [target_dir]
+            elif len(operands) >= 2:
+                targets = [operands[-1]]
+        for t in targets:
+            if not t or t == "-" or t.startswith(_SINK_PREFIXES):
+                continue
+            if t not in out:
+                out.append(t)
+    return out
+
+
 def auto_claim(db_path: str, session_id: str, paths: Iterable[str], *, cwd: str = "",
                now: float | None = None) -> str:
     """S2-26d: record this session's claim on the path(s) an edit tool just wrote. Returns the

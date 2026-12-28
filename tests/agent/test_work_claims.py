@@ -205,3 +205,34 @@ def test_claim_keeps_released_row_within_grace(tmp_path):
 
 def test_prune_bad_db_returns_minus_one(tmp_path):
     assert wc.prune(str(tmp_path / "nope" / "state.db")) == -1
+
+
+# S2-31: shell_edit_paths — sed -i / tee / cp / mv
+
+def test_shell_edit_paths_sed():
+    assert wc.shell_edit_paths("sed -i 's/draft/final/' /w/foo.py") == ["/w/foo.py"]
+    assert wc.shell_edit_paths("sed -i.bak -e 's/a/b/' /w/foo.py") == ["/w/foo.py"]
+    assert wc.shell_edit_paths("sed --in-place 's/a/b/' f.py") == ["f.py"]
+    assert wc.shell_edit_paths("sed -ni 's/a/b/' f.py") == ["f.py"]
+    assert wc.shell_edit_paths("sed -i '' 's/a/b/' f.py") == ["f.py"]
+    assert wc.shell_edit_paths("sed 's/a/b/' f.py") == []
+    assert wc.shell_edit_paths("sed -n 's/a/b/p' f.py") == []
+
+
+def test_shell_edit_paths_tee_cp_mv():
+    assert wc.shell_edit_paths("echo x | tee /w/log.txt") == ["/w/log.txt"]
+    assert wc.shell_edit_paths("cmd | tee -a /w/a.txt /w/b.txt") == ["/w/a.txt", "/w/b.txt"]
+    assert wc.shell_edit_paths("cp /w/a.py /w/b.py") == ["/w/b.py"]
+    assert wc.shell_edit_paths("cp a1 a2 /w/dir") == ["/w/dir"]
+    assert wc.shell_edit_paths("cp -t /w/dir a1 a2") == ["/w/dir"]
+    assert wc.shell_edit_paths("mv /w/a.py /w/b.py") == ["/w/b.py"]
+    assert wc.shell_edit_paths("mv /w/a.py /dev/null") == []
+    assert wc.shell_edit_paths("cp /w/a.py -") == []
+
+
+def test_shell_edit_paths_split_heredoc_and_sinks():
+    assert wc.shell_edit_paths("cd /w && sed -i 's/a/b/' f.py && cp f.py g.py") == ["f.py", "g.py"]
+    assert wc.shell_edit_paths("cat > /w/f.py <<'EOF'\nsed -i 's/a/b/' /w/g.py\nEOF") == []
+    assert wc.shell_edit_paths("ls -la") == []
+    assert wc.shell_edit_paths("") == []
+    assert wc.shell_edit_paths("sed -i 's/a/b/' f.py; sed -i 's/b/c/' f.py") == ["f.py"]
