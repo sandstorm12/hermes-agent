@@ -42,6 +42,7 @@ _HERMES_CORE_TOOLS = [
     "text_to_speech",
     "todo_list", "memory",
     "work_claim",
+    "prediction",
     "session_search",
     "clarify",
     "execute_code", "delegate_task",
