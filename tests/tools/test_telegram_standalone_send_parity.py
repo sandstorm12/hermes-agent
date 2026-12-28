@@ -151,6 +151,17 @@ def test_photo_batches_go_as_albums_and_mixed_batches_stay_per_file(standalone) 
     assert standalone.bot.send_photo.await_count == 2
 
 
+def test_gif_goes_as_an_animation_not_a_photo(standalone) -> None:
+    """A GIF uploaded with sendPhoto shows only its first frame: a .gif is sent as an animation."""
+    standalone.bot.send_animation = AsyncMock(return_value=SimpleNamespace(message_id=13))
+    standalone.bot.send_photo = AsyncMock(return_value=SimpleNamespace(message_id=14))
+    gif = standalone.home / "rollout.gif"
+    gif.write_bytes(b"GIF89a")
+    assert standalone.run("", media_files=[(str(gif), False)])["success"] is True
+    standalone.bot.send_animation.assert_awaited_once()
+    standalone.bot.send_photo.assert_not_awaited()
+
+
 def _photos(home, n):
     paths = []
     for i in range(n):

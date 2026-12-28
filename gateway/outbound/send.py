@@ -464,6 +464,10 @@ async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, th
             return {"error": f"Adapter media send failed: media file {index + 1}/{total} was not found"}
         ext = os.path.splitext(media_path)[1].lower()
         method_name, media_kind = _adapter_media_method(ext, is_voice or ext in _AUDIO_EXTS, force_document)
+        if (ext == ".gif" and not force_document
+                and getattr(type(adapter), "send_animation", None) not in (None, BasePlatformAdapter.send_animation)):
+            # a GIF is an animation to Telegram: send_image_file would upload it as a photo (frame one only)
+            method_name, media_kind = "send_animation", "animation"
         adapter_method = getattr(type(adapter), method_name, None)
         if adapter_method is None or adapter_method is getattr(BasePlatformAdapter, method_name):
             return {"error": (f"Live adapter does not implement native {media_kind} delivery; "

@@ -4901,7 +4901,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         except Exception as exc:  # pragma: no cover - missing SDK
             logger.warning("[%s] InputMediaPhoto unavailable, falling back to per-image send: %s", self.name, exc)
             return await super().send_multiple_images(chat_id, images, metadata, human_delay)
-        is_anim = lambda url: not url.startswith("file://") and self._is_animation_url(url)
+        is_anim = lambda url: self._is_animation_url(url)  # a local file:// GIF animates too (send_animations un-URLs it)
         animations = [img for img in images if is_anim(img[0])]
         photos = [img for img in images if not is_anim(img[0])]
         from plugins.platforms.telegram.telegram_album import send_animations, send_photo_album
@@ -4914,7 +4914,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     async def send_image_file(
         self, chat_id: str, image_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None, **kwargs) -> SendResult:
-        """Send a local image file natively as a Telegram photo."""
+        """Send a local image file natively as a Telegram photo; a GIF goes as an animation
+        (sendPhoto would show only its first frame)."""
+        if os.path.splitext(image_path)[1].lower() == ".gif":
+            return await self.send_animation(chat_id=chat_id, animation_url=image_path, caption=caption,
+                                             reply_to=reply_to, metadata=metadata)
         # Pre-compress large raster images to progressive JPEG once; the photo send and the document
         # fallback both reuse the compressed file so either upload stays under media_write_timeout.
         compressed = self._compress_image_to_jpeg(image_path)
@@ -5056,8 +5060,13 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     or _unconfirmed(e, "animation", as_failure=True)):
                 return recovered
             logger.error(
-                "[%s] Failed to send Telegram animation, falling back to photo: %s", self.name,
+                "[%s] Failed to send Telegram animation, falling back to %s: %s", self.name,
+                "document" if not animation_url.startswith(("http://", "https://")) else "photo",
                 _redact_telegram_error_text(e), exc_info=True)
+            if not animation_url.startswith(("http://", "https://")):
+                # a local GIF cannot go through send_image (URL-only) — hand it over as a file
+                return await self.send_document(chat_id, animation_url, caption=caption,
+                                                reply_to=reply_to, metadata=metadata)
             return await self.send_image(chat_id, animation_url, caption, reply_to, metadata=metadata)
 
     @staticmethod

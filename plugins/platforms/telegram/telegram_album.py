@@ -77,7 +77,7 @@ async def send_animations(adapter: Any, chat_id: str, animations: list[tuple], m
             await asyncio.sleep(human_delay)
         try:
             result = await adapter.send_animation(
-                chat_id=chat_id, animation_url=image_url, caption=alt_text or None, metadata=metadata)
+                chat_id=chat_id, animation_url=_local_path(image_url) or image_url, caption=alt_text or None, metadata=metadata)
         except Exception as exc:  # a per-GIF failure is reported, never fatal to the batch
             from plugins.platforms.telegram.adapter import _redact_telegram_error_text
             logger.error("[%s] Error sending image: %s", adapter.name, _redact_telegram_error_text(exc), exc_info=True)
