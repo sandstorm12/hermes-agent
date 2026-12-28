@@ -1299,6 +1299,38 @@ def _record_activity_unit(command: str, session_id: Optional[str], result_json: 
         pass
 
 
+def _claim_note_after_terminal(command: str, session_id: Optional[str], result_json: Optional[str]) -> Optional[str]:
+    """S2-28: with ``agent.work_claims`` on, auto-claim the paths a foreground command wrote
+    by shell redirection (``>``, ``>>``) when it exited 0 and attach the conflict note to the
+    tool result (``work_claim_note``). Best-effort: never raises into a tool call.
+
+    Relative targets resolve against the cwd the command finished in (the result's ``cwd``
+    field when it changed directory) before falling back to the session cwd in ``claim``."""
+    try:
+        if not result_json:
+            return result_json
+        from agent.work_claims import redirect_paths
+
+        paths = redirect_paths(command)
+        if not paths:
+            return result_json
+        try:
+            data = json.loads(result_json)
+            if not isinstance(data, dict) or data.get("exit_code") != 0:
+                return result_json
+        except Exception:
+            return result_json
+        cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else ""
+        if cwd:
+            paths = [p if os.path.isabs(p) else os.path.join(cwd, p) for p in paths]
+        from tools.builtin.files.tool import _with_claim_note, _work_claim_after_write
+
+        note = _work_claim_after_write(paths, session_id or "")
+        return _with_claim_note(result_json, note) if note else result_json
+    except Exception:
+        return result_json
+
+
 class _Rejected(Exception):
     """Carries a finished tool-result JSON out of the planning/guard helpers, so
     each early-return site is one ``raise`` instead of an isinstance-checked
@@ -1837,6 +1869,7 @@ def terminal_tool(
                 metered=not _host_local,
             )
             _record_activity_unit(command, session_id, result)
+            result = _claim_note_after_terminal(command, session_id, result)
             return _metered(None if _host_local else plan, result)
     except _Rejected as r:
         return r.result_json

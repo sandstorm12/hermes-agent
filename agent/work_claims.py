@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shlex
 import sqlite3
 import time
 from typing import Any, Iterable
@@ -199,6 +200,47 @@ def conflicts_note(conflicts: list[dict], *, now: float | None = None) -> str:
     more = f" (+{len(conflicts) - 3} more)" if len(conflicts) > 3 else ""
     return ("another session already claims an overlapping path: " + "; ".join(bits) + more
             + " — disclose it and coordinate before editing, or continue anyway")
+
+
+_REDIRECT_OPS = frozenset({">", ">>", "&>", "&>>"})
+_SINK_PREFIXES = ("/dev/",)
+
+
+def redirect_paths(command: str) -> list[str]:
+    """S2-28: the paths a shell command writes via simple redirections (``>``, ``>>``, ``&>``,
+    ``&>>``) — for auto-claim after a terminal command.
+
+    Conservative by design: ``shlex`` tokenises the line (quotes respected, so ``echo 'a > b'``
+    has no operator token); a bare operator token takes the next token as the target; fd
+    duplications (``2>&1``, ``>&``) are not operators; ``/dev/*`` sinks, ``-`` and
+    ``&``-prefixed targets are skipped. Everything from the first ``<<`` on is ignored — a
+    heredoc body is data, not command lines (``cat > f.py <<EOF … a > b … EOF`` claims only
+    ``f.py``). Returns targets as written (relative ones resolve in ``claim``).
+    """
+    if not isinstance(command, str) or not command.strip():
+        return []
+    text = command
+    cut = text.find("<<")
+    if cut >= 0:
+        text = text[:cut]
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars="><&|;")
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError:
+        return []
+    out: list[str] = []
+    for i, tok in enumerate(tokens[:-1]):
+        if tok not in _REDIRECT_OPS:
+            continue
+        target = tokens[i + 1]
+        if not target or target == "-" or target.startswith("&") or target in _REDIRECT_OPS:
+            continue
+        if target.startswith(_SINK_PREFIXES):
+            continue
+        if target not in out:
+            out.append(target)
+    return out
 
 
 def auto_claim(db_path: str, session_id: str, paths: Iterable[str], *, cwd: str = "",

@@ -77,3 +77,15 @@ def test_with_claim_note_attaches_only_to_successful_json():
     assert ft._with_claim_note('{"error": "x"}', "note") == '{"error": "x"}'
     assert ft._with_claim_note("plain", "note") == "plain\nnote"
     assert ft._with_claim_note("{}", "") == "{}"
+
+
+def test_terminal_claim_hook_is_safe_and_gated(tmp_path):
+    # S2-28: the terminal-redirect hook never raises; with claims off (fresh test home) it is a no-op
+    import tools.terminal_tool as tt
+    res = json.dumps({"output": "", "exit_code": 0, "error": None}, ensure_ascii=False)
+    assert tt._claim_note_after_terminal("echo x >> /w/a.py", "sess-a", res) == res
+    assert tt._claim_note_after_terminal("echo x >> /w/a.py", "sess-a", None) is None
+    assert tt._claim_note_after_terminal("ls -la", "sess-a", res) == res
+    bad = json.dumps({"output": "boom", "exit_code": 2, "error": None})
+    assert tt._claim_note_after_terminal("echo x >> /w/a.py", "sess-a", bad) == bad
+    assert tt._claim_note_after_terminal("echo x >> /w/a.py", "sess-a", "not json") == "not json"

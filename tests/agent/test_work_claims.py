@@ -123,3 +123,36 @@ def test_auto_claim_conflict_returns_note_and_does_not_publish(tmp_path):
 def test_auto_claim_needs_session_and_tolerates_bad_db(tmp_path):
     assert wc.auto_claim(str(tmp_path / "state.db"), "", ["/w/a.py"], now=1000.0) == ""
     assert wc.auto_claim(str(tmp_path / "nope" / "x.db"), "s", ["/w/a.py"], now=1000.0) == ""
+
+
+# S2-28: redirect_paths — shell redirection targets for auto-claim on a terminal command
+
+def test_redirect_paths_simple_forms():
+    assert wc.redirect_paths('echo "edited" >> /opt/data/work/foo.py') == ["/opt/data/work/foo.py"]
+    assert wc.redirect_paths("echo hi >foo.py") == ["foo.py"]
+    assert wc.redirect_paths("echo hi 2> err.txt") == ["err.txt"]
+    assert wc.redirect_paths("printf x &> /w/all.log") == ["/w/all.log"]
+    assert wc.redirect_paths("cmd >> /w/a.txt 2>> /w/b.txt") == ["/w/a.txt", "/w/b.txt"]
+    assert wc.redirect_paths("echo x|sort>out.txt") == ["out.txt"]
+
+
+def test_redirect_paths_ignores_non_writes_and_sinks():
+    assert wc.redirect_paths("cmd 2>&1 | tee /w/log.txt") == []
+    assert wc.redirect_paths("echo a > /dev/null") == []
+    assert wc.redirect_paths("echo a > -") == []
+    assert wc.redirect_paths("sed -i 's/a/b/' /w/f.py") == []
+    assert wc.redirect_paths("ls -la") == []
+    assert wc.redirect_paths("") == []
+
+
+def test_redirect_paths_quotes_and_heredoc_bodies():
+    # a quoted '>' is data, not an operator
+    assert wc.redirect_paths("echo 'a > b' > /w/out.txt") == ["/w/out.txt"]
+    # a heredoc body is data: `a > b` inside it must not become a target
+    cmd = "cat > /w/c.py <<'EOF'\nif a > b:\n    pass\nEOF"
+    assert wc.redirect_paths(cmd) == ["/w/c.py"]
+    assert wc.redirect_paths("python3 - <<EOF\nprint(1 > 2)\nEOF") == []
+
+
+def test_redirect_paths_dedups():
+    assert wc.redirect_paths("echo a > /w/x.txt; echo b >> /w/x.txt") == ["/w/x.txt"]
