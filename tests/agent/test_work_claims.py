@@ -156,3 +156,52 @@ def test_redirect_paths_quotes_and_heredoc_bodies():
 
 def test_redirect_paths_dedups():
     assert wc.redirect_paths("echo a > /w/x.txt; echo b >> /w/x.txt") == ["/w/x.txt"]
+
+
+# S2-26e: prune expired/released rows so the claim table stays bounded
+
+def _row_count(db):
+    con = sqlite3.connect(db)
+    try:
+        return con.execute("SELECT COUNT(*) FROM work_claims").fetchone()[0]
+    finally:
+        con.close()
+
+
+def test_prune_removes_only_rows_past_grace(tmp_path):
+    db = _db(tmp_path)
+    wc.claim(db, "sess-a", ["/w/a.py"], ttl_s=100.0, now=1000.0)   # expires 1100
+    wc.claim(db, "sess-b", ["/w/b.py"], ttl_s=10000.0, now=1000.0)  # expires 11000
+    assert wc.prune(db, now=1100.0 + 3599.0) == 0          # cutoff 1099: a still inside grace
+    assert _row_count(db) == 2
+    assert wc.prune(db, now=1100.0 + 3601.0) == 1          # cutoff 1101: a past grace
+    assert [r["session_id"] for r in wc.active_claims(db, now=1000.0)] == ["sess-b"]
+    con = sqlite3.connect(db)
+    assert [r[0] for r in con.execute("SELECT session_id FROM work_claims")] == ["sess-b"]
+    con.close()
+
+
+def test_claim_prunes_expired_rows_inline(tmp_path):
+    db = _db(tmp_path)
+    wc.claim(db, "sess-a", ["/w/a.py"], ttl_s=100.0, now=1000.0)   # expires 1100
+    r = wc.claim(db, "sess-b", ["/w/a.py"], ttl_s=1800.0, now=5000.0)  # cutoff 1400 -> prunes a
+    assert r["ok"] and r["conflicts"] == [] and r["published"] is True
+    assert _row_count(db) == 1
+    assert [c["session_id"] for c in wc.active_claims(db, now=5000.0)] == ["sess-b"]
+
+
+def test_claim_keeps_released_row_within_grace(tmp_path):
+    db = _db(tmp_path)
+    wc.claim(db, "sess-a", ["/w/a.py"], ttl_s=10000.0, now=1000.0)
+    assert wc.release(db, "sess-a", now=1100.0)["released"] is True
+    wc.claim(db, "sess-b", ["/w/b.py"], ttl_s=10000.0, now=1100.0 + 3599.0)  # cutoff 1099
+    assert _row_count(db) == 2
+    wc.claim(db, "sess-c", ["/w/c.py"], ttl_s=10000.0, now=1100.0 + 3601.0)  # cutoff 1101
+    con = sqlite3.connect(db)
+    ids = [r[0] for r in con.execute("SELECT session_id FROM work_claims ORDER BY session_id")]
+    con.close()
+    assert ids == ["sess-b", "sess-c"]
+
+
+def test_prune_bad_db_returns_minus_one(tmp_path):
+    assert wc.prune(str(tmp_path / "nope" / "state.db")) == -1

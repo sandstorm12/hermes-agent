@@ -22,6 +22,7 @@ from typing import Any, Iterable
 logger = logging.getLogger(__name__)
 
 DEFAULT_TTL_S = 1800.0
+PRUNE_GRACE_S = 3600.0
 MAX_PATHS = 20
 BUSY_TIMEOUT_MS = 2000
 
@@ -86,6 +87,34 @@ def _load_paths(text: Any) -> list[str]:
     return [str(p) for p in data if isinstance(p, str) and p]
 
 
+def _prune_rows(conn: sqlite3.Connection, now: float, grace_s: float = PRUNE_GRACE_S) -> int:
+    """S2-26e: delete rows that can no longer conflict — expired, or released, more than
+    ``grace_s`` seconds ago. One statement, inside the caller's transaction."""
+    cutoff = now - max(0.0, float(grace_s))
+    cur = conn.execute(
+        "DELETE FROM work_claims WHERE expires_at < ? "
+        "OR (released_at IS NOT NULL AND released_at < ?)", (cutoff, cutoff))
+    return cur.rowcount
+
+
+def prune(db_path: str, *, now: float | None = None,
+          grace_s: float = PRUNE_GRACE_S) -> int:
+    """S2-26e: delete expired/released claim rows older than ``grace_s``. Returns the number
+    of rows deleted (-1 when the store is unavailable). ``claim()`` runs the same DELETE
+    inside its own transaction, so the write path keeps the table bounded without a timer."""
+    now = time.time() if now is None else float(now)
+    try:
+        conn = _connect(db_path)
+    except sqlite3.Error:
+        return -1
+    try:
+        return _prune_rows(conn, now, grace_s)
+    except sqlite3.Error:
+        return -1
+    finally:
+        conn.close()
+
+
 def _active_rows(conn: sqlite3.Connection, now: float, exclude: str = "") -> list[tuple]:
     rows = conn.execute(
         "SELECT session_id, paths, acquired_at, expires_at FROM work_claims "
@@ -112,6 +141,10 @@ def claim(db_path: str, session_id: str, paths: Iterable[str], *, cwd: str = "",
         return {"ok": False, "error": "unavailable", "conflicts": []}
     try:
         conn.execute("BEGIN IMMEDIATE")
+        try:
+            _prune_rows(conn, now)
+        except sqlite3.Error:
+            pass  # pruning is housekeeping; never fail a claim on it
         conflicts = []
         for sid, ptext, acquired_at, exp in _active_rows(conn, now, exclude=session_id):
             hit = _overlapping(norm, _load_paths(ptext))
