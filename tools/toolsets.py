@@ -145,6 +145,7 @@ TOOLSETS = {
     "tts": _ts("Text-to-speech: convert text to audio with Edge TTS (free), ElevenLabs, OpenAI, or xAI", ["text_to_speech"]),
     "todo": _ts("Task planning and tracking for multi-step work", ["todo_list"]),
     "work_claims": _ts("Cross-session work claims: declare the paths a session intends to edit", ["work_claim"]),
+    "predictions": _ts("Prediction ledger: record dated probabilities, resolve due ones, read calibration", ["prediction"]),
     "memory": _ts("Persistent memory across sessions (personal notes + user profile)", ["memory"]),
     "context_engine": _ts("Runtime tools exposed by the active context engine"),
     "session_search": _ts("Search and recall past conversations with summarization", ["session_search"]),

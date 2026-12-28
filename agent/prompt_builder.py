@@ -483,6 +483,19 @@ WORK_CLAIMS_GUIDANCE = (
     "coordinate before editing those paths. Claims are advisory — they never block a write."
 )
 
+# Predictions guidance (S2-32, gated by agent.predictions): record a dated probability for a
+# checkable outcome; due ones come back as a turn note until resolved; stats show the Brier.
+# One short standing instruction — the tool schema carries the details.
+PREDICTIONS_GUIDANCE = (
+    "# Predictions\n"
+    "When you state how likely a checkable outcome is, or commit to a forecast, record it: "
+    "prediction(action='add', claim='<one checkable line>', p=0.0-1.0, due='YYYY-MM-DD'). "
+    "When a prediction you recorded is due, verify it against real state and resolve it with "
+    "evidence: prediction(action='resolve', id=N, outcome='hit'|'miss', evidence='<what you "
+    "checked>'). prediction(action='list') shows open and due ones; prediction(action='stats') "
+    "shows your hit rate and Brier score. Never resolve a prediction without checking."
+)
+
 # Gemini/Gemma-specific operational guidance, adapted from OpenCode's gemini.txt.
 # Injected alongside FOLLOW_THROUGH_GUIDANCE when the model is Gemini or Gemma.
 GOOGLE_MODEL_OPERATIONAL_GUIDANCE = (

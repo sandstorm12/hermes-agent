@@ -1223,6 +1223,9 @@ def _apply_agent_section(agent, _agent_cfg):
     # S2-26 work claims: the work_claim tool + a short standing instruction (claim intended
     # edit paths before writing; disclose a conflict before overlapping edits). Off by default.
     agent._work_claims = bool(_agent_section.get("work_claims", False))
+    # S2-32 prediction ledger: the prediction tool + a short standing instruction (record dated
+    # probabilities; resolve due ones with evidence). Off by default.
+    agent._predictions = bool(_agent_section.get("predictions", False))
     # Warm the probe (~0.5s of subprocesses) off-thread so the first prompt build finds it cached.
     if agent._environment_probe:
         with suppress(Exception):
