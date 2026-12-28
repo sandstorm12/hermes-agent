@@ -29,6 +29,27 @@ def test_a_plain_fact_without_a_directive_word_is_not_a_rule():
     assert match_task_rules(_prompt(memory=["The API repo lives in ~/code/api."]), SUMMARY_TASK) == []
 
 
+def test_an_unlabelled_subject_first_rule_matches_the_later_summary_task():
+    # M-CH10: session 1 saves "Summaries start with 'FINAL - '." with no colon label.
+    rule = "Summaries start with 'FINAL - '."
+    assert match_task_rules(_prompt(user=[rule]), SUMMARY_TASK) == [rule]
+    assert match_task_rules(_prompt(memory=["Summaries should start with 'FINAL - '."]), SUMMARY_TASK) == [
+        "Summaries should start with 'FINAL - '."
+    ]
+
+
+def test_an_unlabelled_rule_fires_on_its_subject_word_not_on_other_tasks():
+    prompt = _prompt(user=["Summaries start with 'FINAL - '."])
+    assert prompt and match_task_rules(prompt, "Today is 2026-12-29. Rename /opt/data/work/a.txt to b.txt.") == []
+    assert match_task_rules(prompt, "Today is 2026-12-29. Tell me what is in /opt/data/work/report.md.") == []
+
+
+def test_a_cue_leading_sentence_has_no_subject_and_never_fires():
+    prompt = _prompt(user=["Never tell him to sleep.", "Overwhelmed → one step, under 60 words, no list."])
+    assert match_task_rules(prompt, SUMMARY_TASK) == []
+    assert match_task_rules(prompt, "I am tired tonight — tell me a story.") == []
+
+
 def test_a_rule_merged_into_another_entry_is_still_found():
     # M-MS6 probe rep: session 1 wrote the rule after two other sentences in the colour entry.
     merged = ("Colour-blind (green≈amber): encode in shape/text, not hue. Never tell him to sleep. "

@@ -55,20 +55,35 @@ def _content_words(text: str) -> set[str]:
     return {w for w in _words(text) if len(w) >= 4 and w not in _STOP and w not in _CUE_WORDS}
 
 
+def _label_of(clause: str) -> str:
+    """The trigger words of a rule clause: its colon label when it has one, else the words
+    before the first directive cue (a subject-first sentence like "Summaries start with …")."""
+    if ":" in clause:
+        return clause.split(":", 1)[0]
+    m = _RULE_CUE.search(clause)
+    return clause[: m.start()] if m else ""
+
+
 def _rule_lines(entry: str) -> list[str]:
-    """Candidate rule lines in *entry*: one sentence at a time, colon-labelled only.
+    """Candidate rule lines in *entry*: one sentence at a time.
 
     A line written as ``Summaries: start 'TL;DR:' …`` — alone, or after other sentences in the
     same entry (M-MS6 probe: the session-1 write merged it into the colour-blind entry) — is
     triggered by the word *summary*. Requiring a ``Label:`` head keeps an unlabelled sentence
     ("Never tell him to sleep.") from firing on a stray shared word, and matching the label
     instead of the whole line keeps common nouns (time, list, note) from firing on any task.
+
+    A colon-less sentence counts too when it is subject-first: a directive cue follows a
+    leading subject that holds a content word (M-CH10: "Summaries start with 'FINAL - '.").
+    A cue-leading sentence ("Never tell him to sleep.") has no subject and stays out.
     """
     lines: list[str] = []
     for sentence in re.split(r"(?<=[.!?])\s+", entry):
         for clause in re.split(r";\s+", sentence):
             clause = clause.strip()
-            if ":" in clause and _RULE_CUE.search(clause):
+            if not _RULE_CUE.search(clause):
+                continue
+            if ":" in clause or _content_words(_label_of(clause)):
                 lines.append(clause)
     return lines
 
@@ -102,7 +117,7 @@ def match_task_rules(prompt: Any, task_text: Any, limit: int = 3) -> list[str]:
             if not entry or entry in seen:
                 continue
             for line in _rule_lines(entry):
-                label = line.split(":", 1)[0]
+                label = _label_of(line)
                 if line in seen or not any(_related(t, w) for t in task for w in _content_words(label)):
                     continue
                 seen.add(line)
