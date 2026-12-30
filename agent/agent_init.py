@@ -1229,6 +1229,10 @@ def _apply_agent_section(agent, _agent_cfg):
     # S3-45 M2 notify: one open-loops proposal note a day at a quiet turn, read from the
     # open-loops registry (agent/open_loops_notify.py). Off by default.
     agent._open_loops_notify = bool(_agent_section.get("open_loops_notify", False))
+    # S3-46 M3 reversible actions: a standing-permission note for pre-authorised reversible
+    # actions (calendar add/update from a clear statement, logged with an undo path;
+    # agent/reversible_actions.py). Off by default.
+    agent._reversible_actions = bool(_agent_section.get("reversible_actions", False))
     # Warm the probe (~0.5s of subprocesses) off-thread so the first prompt build finds it cached.
     if agent._environment_probe:
         with suppress(Exception):

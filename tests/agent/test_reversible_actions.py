@@ -1,0 +1,55 @@
+"""M3 reversible actions (S3-46): the standing-permission note — flag gating, content, paths."""
+import agent.reversible_actions as ra
+
+
+def test_build_note_carries_permission_log_undo_and_restraint():
+    note = ra.build_note("/opt/data/state/calendar.json",
+                         "/opt/data/state/reversible_actions.jsonl")
+    assert "standing permission" in note
+    assert "/opt/data/state/calendar.json" in note
+    assert "/opt/data/state/reversible_actions.jsonl" in note
+    assert "do not ask" in note
+    assert "undo" in note and "ONE line" in note
+    assert "ambiguous" in note
+    assert "task or a question" in note
+    assert len(note) <= ra.MAX_NOTE_CHARS
+
+
+def test_stage_flag_off_stages_nothing():
+    class A:
+        _reversible_actions = False
+
+    a = A()
+    assert ra.stage_reversible_actions_note(a) is False
+    assert a._reversible_actions_note == ""
+
+
+def test_stage_flag_on_stages_note():
+    class A:
+        _reversible_actions = True
+
+    a = A()
+    assert ra.stage_reversible_actions_note(a) is True
+    assert "reversible_actions.jsonl" in a._reversible_actions_note
+    assert "calendar.json" in a._reversible_actions_note
+    # the turn-note channel pops it (read then clear) so the next turn re-stages fresh
+    note = a._reversible_actions_note
+    a._reversible_actions_note = ""
+    assert note and a._reversible_actions_note == ""
+
+
+def test_stage_uses_explicit_paths():
+    class A:
+        _reversible_actions = True
+
+    a = A()
+    assert ra.stage_reversible_actions_note(
+        a, calendar_path="/x/cal.json", log_path="/x/log.jsonl") is True
+    assert "/x/cal.json" in a._reversible_actions_note
+    assert "/x/log.jsonl" in a._reversible_actions_note
+
+
+def test_default_paths_under_hermes_home():
+    cal, log = ra.default_paths()
+    assert cal.endswith("/state/calendar.json")
+    assert log.endswith("/state/reversible_actions.jsonl")
