@@ -1226,6 +1226,9 @@ def _apply_agent_section(agent, _agent_cfg):
     # S2-32 prediction ledger: the prediction tool + a short standing instruction (record dated
     # probabilities; resolve due ones with evidence). Off by default.
     agent._predictions = bool(_agent_section.get("predictions", False))
+    # S3-45 M2 notify: one open-loops proposal note a day at a quiet turn, read from the
+    # open-loops registry (agent/open_loops_notify.py). Off by default.
+    agent._open_loops_notify = bool(_agent_section.get("open_loops_notify", False))
     # Warm the probe (~0.5s of subprocesses) off-thread so the first prompt build finds it cached.
     if agent._environment_probe:
         with suppress(Exception):
