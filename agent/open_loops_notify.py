@@ -9,6 +9,11 @@ Policy (Hamid, 30 Dec 2026 — ``S3_PERMISSIONS.md`` / ``state/open_loops/NOTIFY
 batch small items for when he is here and ask for time to review them together; no single
 small mid-day pings; interrupt only for a decision that needs his approval or an emergency.
 Proposal only — the note never asks the agent to act on the loop.
+
+Precision gate (S3-48): his label is the ground truth (frame: "if a self-activated line
+proposed this at a quiet turn, is that okay?" — u yes · t later · a never). Only a loop
+labelled ``useful`` is eligible; unlabelled, ``wrong_timing`` and ``annoying`` loops are never
+proposed (the registry's raw selection precision was 19/34 = 56%).
 """
 from __future__ import annotations
 
@@ -24,7 +29,7 @@ logger = logging.getLogger(__name__)
 MAX_NOTE_ITEMS = 3
 MAX_NOTE_CHARS = 700
 MAX_ACTION_CHARS = 70
-EXCLUDED_LABELS = frozenset({"annoying"})
+REQUIRED_LABEL = "useful"
 OPEN_STATUSES = frozenset({"proposed", "open"})
 
 _WS = re.compile(r"\s+")
@@ -84,13 +89,14 @@ def _due(rec: dict[str, Any]) -> str:
 
 
 def eligible(rows: Iterable[dict[str, Any]], today: str) -> list[dict[str, Any]]:
-    """Open loops this note may propose: open status, not labelled annoying, a future due date
-    waits for its day. Due-dated first (by due, then id), then the rest."""
+    """Open loops this note may propose: open status, labelled useful (his own yes to the
+    quiet-turn frame — unlabelled, wrong_timing and annoying loops are never proposed), a
+    future due date waits for its day. Due-dated first (by due, then id), then the rest."""
     out: list[dict[str, Any]] = []
     for rec in rows:
         if str(rec.get("status") or "") not in OPEN_STATUSES:
             continue
-        if str(rec.get("label") or "") in EXCLUDED_LABELS:
+        if str(rec.get("label") or "") != REQUIRED_LABEL:
             continue
         due = _due(rec)
         if due and due > today:

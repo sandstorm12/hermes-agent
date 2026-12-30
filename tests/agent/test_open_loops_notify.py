@@ -14,7 +14,7 @@ def _rec(i, **kw):
     return base
 
 
-def test_eligible_drops_annoying_closed_future_and_empty():
+def test_eligible_requires_useful_label_drops_closed_future_and_empty():
     rows = [
         _rec(1, label="useful", due="2026-12-30"),
         _rec(2, label="annoying", due="2026-12-30"),
@@ -22,9 +22,25 @@ def test_eligible_drops_annoying_closed_future_and_empty():
         _rec(4, due="2026-12-31"),
         _rec(5, next_action="", proposed_action=""),
         _rec(6, label="wrong_timing", due=None),
+        _rec(7, label=None, due="2026-12-30"),
+        _rec(8, label="", due="2026-12-30"),
     ]
     got = [r["id"] for r in ol.eligible(rows, "2026-12-30")]
-    assert got == ["ol-1", "ol-6"], got
+    assert got == ["ol-1"], got
+
+
+def test_eligible_whitelist_only_useful_even_when_due_today():
+    rows = [
+        _rec(1, label="useful", due="2026-12-30"),
+        _rec(2, label="wrong_timing", due="2026-12-30"),
+        _rec(3, label=None, due="2026-12-30"),
+        _rec(4, label="annoying", due="2026-12-30"),
+        _rec(5, label="useful", due=None),
+    ]
+    got = [r["id"] for r in ol.eligible(rows, "2026-12-30")]
+    assert got == ["ol-1", "ol-5"], got
+    assert "ol-3" not in got and ol.build_note([rows[2]], "2026-12-30") == ""
+    assert ol.build_note([rows[1]], "2026-12-30") == ""
 
 
 def test_eligible_orders_due_first_then_id():
