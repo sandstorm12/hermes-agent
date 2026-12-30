@@ -60,3 +60,24 @@ def test_default_paths_under_hermes_home():
     assert cal.endswith("/state/calendar.json")
     assert log.endswith("/state/reversible_actions.jsonl")
     assert vault.endswith("/Documents/Obsidian Vault")
+
+
+def test_build_note_covers_lab_jobs_and_kind_job():
+    # S3-49: the note names the lab-jobs CLI, the job store and kind job
+    note = ra.build_note("/x/state/calendar.json", "/x/state/reversible_actions.jsonl",
+                         "/x/vault", "/opt/hermes/agent/lab_jobs.py")
+    assert "lab job" in note
+    assert "/opt/hermes/agent/lab_jobs.py start <name>" in note
+    assert "/opt/hermes/agent/lab_jobs.py stop <name>" in note
+    assert "/x/state/lab_jobs.json" in note
+    assert "calendar|note|job" in note
+    assert "start it again" in note
+    assert len(note) <= ra.MAX_NOTE_CHARS
+
+
+def test_default_jobs_cli_is_next_to_the_module():
+    cli = ra.default_jobs_cli()
+    assert cli.endswith("/agent/lab_jobs.py")
+    # the default note carries that CLI path
+    note = ra.build_note("/x/state/calendar.json", "/x/state/reversible_actions.jsonl")
+    assert cli in note
