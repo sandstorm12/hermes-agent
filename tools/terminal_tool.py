@@ -1788,6 +1788,7 @@ def terminal_tool(
     _host_local: bool = False,
     _completion_output_chars: int = 0,
     heartbeat: int = 0,
+    heartbeat_only: bool = False,
     persist_on_release: bool = False,
 ) -> str:
     """Execute *command* in the configured terminal environment; returns a JSON string.
@@ -1859,6 +1860,7 @@ def terminal_tool(
                     pty_disabled_reason=_PTY_DISABLED_REASON if pty_disabled else None,
                     completion_output_chars=_completion_output_chars,
                     heartbeat_seconds=heartbeat,
+                    heartbeat_only=heartbeat_only,
                     persist_on_release=persist_on_release,
                     auto_backgrounded=auto_bg is not None and plan.promoted_from_foreground_timeout is None,
                 )
@@ -2011,6 +2013,7 @@ def _handle_terminal(args, **kw):
                 "notify must be true/false (notify on exit) or a list of "
                 "strings (notify on output pattern match)."
             )
+    heartbeat_only = bool(heartbeat) and not notify_on_complete and not watch_patterns
     if heartbeat:
         notify_on_complete = True  # the heartbeat rides the completion delivery path
     return terminal_tool(
@@ -2024,6 +2027,7 @@ def _handle_terminal(args, **kw):
         notify_on_complete=notify_on_complete,
         watch_patterns=watch_patterns,
         heartbeat=heartbeat,
+        heartbeat_only=heartbeat_only,
         persist_on_release=persist_on_release,
     )
 

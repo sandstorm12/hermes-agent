@@ -58,11 +58,17 @@ def delegation_units(now: float) -> list[dict]:
 
 def process_units(runner, now: float) -> list[dict]:
     """Background processes whose completion will start a new turn: a live notify watcher
-    (``_run_process_watcher``) is still waiting on each."""
+    (``_run_process_watcher``) is still waiting on each. A heartbeat-only progress ticker
+    (``session.heartbeat_only``: a heartbeat asked without notify intent) never holds the
+    restart — its ticks are progress posts, not work, and a graceful restart kills the ticker
+    (its session restarts it), so a status ticker cannot keep a requested restart waiting for
+    hours."""
     from terminal_backends.process_registry import process_registry
     units = []
     for proc_id in sorted(getattr(runner, "_live_process_watchers", ()) or ()):
         session = process_registry.get(proc_id)
+        if session is not None and getattr(session, "heartbeat_only", False):
+            continue
         unit = {"kind": "process", "process_id": proc_id}
         if session is not None:
             unit.update(pid=session.pid, command=str(session.command or "")[:80],
