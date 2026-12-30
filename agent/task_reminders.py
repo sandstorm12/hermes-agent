@@ -100,30 +100,37 @@ def _related(a: str, b: str) -> bool:
     return n >= 5 or (n >= 4 and abs(len(a) - len(b)) <= 2)
 
 
+def _is_always(line: str) -> bool:
+    """A rule labelled ``Always`` is pinned: it rides every task, not only a label match."""
+    return _label_of(line).strip().lower() == "always"
+
+
 def match_task_rules(prompt: Any, task_text: Any, limit: int = 3) -> list[str]:
-    """Rule lines in *prompt*'s saved-memory blocks whose label matches *task_text*."""
+    """Rule lines in *prompt*'s saved-memory blocks: ``Always:`` rules on every task, the rest
+    when their label matches *task_text*."""
     if not isinstance(prompt, str) or not isinstance(task_text, str):
         return []
     task = _content_words(task_text)
-    if not task:
-        return []
     from tools.memory_tool_store import entries_in_prompt
 
-    hits: list[str] = []
-    seen: set[str] = set()
+    lines: list[str] = []
     for target in ("user", "memory"):
         for entry in entries_in_prompt(prompt, target) or ():
             entry = entry.strip()
-            if not entry or entry in seen:
+            if not entry:
                 continue
             for line in _rule_lines(entry):
-                label = _label_of(line)
-                if line in seen or not any(_related(t, w) for t in task for w in _content_words(label)):
-                    continue
-                seen.add(line)
-                hits.append(line)
-                if len(hits) >= limit:
-                    return hits
+                if line not in lines:
+                    lines.append(line)
+
+    hits = [line for line in lines if _is_always(line)][:limit]
+    for line in lines:
+        if len(hits) >= limit:
+            break
+        if line in hits or _is_always(line):
+            continue
+        if task and any(_related(t, w) for t in task for w in _content_words(_label_of(line))):
+            hits.append(line)
     return hits
 
 

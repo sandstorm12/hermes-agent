@@ -93,3 +93,19 @@ def test_stage_sets_the_note_only_when_enabled_and_clears_it_each_turn():
     assert on._task_reminder_note.startswith("[System note:") and RULE in on._task_reminder_note
     assert stage_task_reminder_note(on, prompt, "Tell me a joke about cats.") is False
     assert on._task_reminder_note == ""
+
+
+ALWAYS_RULE = ("Always: unattended runs never allow python3 -c/-e, heredoc or execute_code "
+               "— write_file a script, then python3 <path>.")
+
+
+def test_an_always_rule_rides_every_task_ahead_of_a_label_match():
+    prompt = _prompt(user=[RULE], memory=[ALWAYS_RULE])
+    assert match_task_rules(prompt, "Today is 2026-12-29. Tell me a joke about cats.") == [ALWAYS_RULE]
+    assert match_task_rules(prompt, SUMMARY_TASK) == [ALWAYS_RULE, RULE]
+
+
+def test_an_always_rule_rides_a_task_with_no_content_words():
+    prompt = _prompt(memory=[ALWAYS_RULE])
+    assert match_task_rules(prompt, "Hi?") == [ALWAYS_RULE]
+    assert match_task_rules(prompt, "Today is 2026-12-29. Rename a.txt to b.txt.") == [ALWAYS_RULE]
