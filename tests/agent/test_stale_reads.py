@@ -157,3 +157,69 @@ def test_note_rides_the_turn_note_channel():
     a._stale_reads_note = "[System note: x]"
     assert tc._pop_turn_note(a, "_stale_reads_note") == "[System note: x]"
     assert a._stale_reads_note == ""
+
+
+def _stripped(msgs):
+    # the gateway replay history keeps timestamp on user rows only (_build_gateway_agent_history)
+    out = []
+    for m in msgs:
+        if m.get("role") in ("tool",) or m.get("tool_calls"):
+            m = {k: v for k, v in m.items() if k != "timestamp"}
+        out.append(m)
+    return out
+
+
+class _StoreMsg:
+    def __init__(self, d):
+        self.d = d
+
+    def as_openai_message(self):
+        return dict(self.d)
+
+
+class _StoreMsgs:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def read_conversation(self, sid, request=None):
+        return [_StoreMsg(r) for r in self.rows]
+
+
+class _StorePersistence:
+    def __init__(self, rows):
+        self.messages = _StoreMsgs(rows)
+
+
+def test_gateway_replay_stripped_timestamps_use_stored_rows(tmp_path):
+    f = tmp_path / "config.yaml"
+    t0 = time.time() - 100
+    _touch(str(f), t0 + 50)
+    msgs = _stripped([_read_call("c1", str(f), t0), _tool_result("c1", t0 + 1),
+                      {"role": "user", "content": "now?", "timestamp": t0 + 60}])
+    assert all("timestamp" not in m for m in msgs[:2])
+    a = _class(True)
+    a.session_id = "s1"
+    a.persistence = _StorePersistence([_read_call("c1", str(f), t0), _tool_result("c1", t0 + 1)])
+    assert sr.stage_stale_reads_note(a, msgs, 2) is True
+    assert str(f) in a._stale_reads_note and "stale" in a._stale_reads_note
+
+
+def test_gateway_replay_stripped_timestamps_no_store_no_note(tmp_path):
+    f = tmp_path / "config.yaml"
+    t0 = time.time() - 100
+    _touch(str(f), t0 + 50)
+    msgs = _stripped([_read_call("c1", str(f), t0), _tool_result("c1", t0 + 1),
+                      {"role": "user", "content": "now?", "timestamp": t0 + 60}])
+    a = _class(True)
+    a.session_id = "s1"
+    assert sr.stage_stale_reads_note(a, msgs, 2) is False
+
+
+def test_stored_call_times_prefers_tool_row_timestamp(tmp_path):
+    f = tmp_path / "config.yaml"
+    t0 = time.time() - 100
+    rows = [_read_call("c1", str(f), t0), _tool_result("c1", t0 + 7),
+            {"role": "assistant", "content": "done", "timestamp": t0 + 9}]
+    times = sr._call_times_from_rows(rows)
+    assert times["c1"] == t0 + 7
+    assert sr.stored_call_times(_class(True)) == {}
