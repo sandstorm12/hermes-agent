@@ -35,6 +35,7 @@ from agent.live_sessions import stage_live_sessions_note
 from agent.predictions import stage_predictions_note
 from agent.open_loops_notify import stage_open_loops_note
 from agent.reversible_actions import stage_reversible_actions_note
+from agent.stale_reads import stage_stale_reads_note
 from agent.skills_index_delta import stage_skills_index_note
 from agent.review_signals import load_skill_review_count, memory_review_due
 from agent.stream_diag import turn_trace_mark
@@ -1214,6 +1215,7 @@ def _merge_gateway_notes(
                           _pop_turn_note(agent, "_predictions_note"),
                           _pop_turn_note(agent, "_open_loops_note"),
                           _pop_turn_note(agent, "_reversible_actions_note"),
+                          _pop_turn_note(agent, "_stale_reads_note"),
                           "" if isinstance(_gw_turn_content, list) else _pop_turn_note(agent, "_memory_note")) if part
     )
     if not _turn_notes:
@@ -1781,6 +1783,7 @@ def build_turn_context(
     stage_predictions_note(agent)
     stage_open_loops_note(agent)
     stage_reversible_actions_note(agent)
+    stage_stale_reads_note(agent, messages, current_turn_user_idx)
     from agent.voice_turn_route import voice_turn_note
     spoken_reply_note = voice_turn_note(agent)
     plugin_user_context = _merge_gateway_notes(

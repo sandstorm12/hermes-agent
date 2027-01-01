@@ -1233,6 +1233,10 @@ def _apply_agent_section(agent, _agent_cfg):
     # actions (calendar add/update from a clear statement, logged with an undo path;
     # agent/reversible_actions.py). Off by default.
     agent._reversible_actions = bool(_agent_section.get("reversible_actions", False))
+    # S3-60 stale-read note: a file read earlier in this conversation whose mtime is later
+    # than that read is named in a one-shot turn note so the model re-reads it
+    # (agent/stale_reads.py). Off by default.
+    agent._stale_reads = bool(_agent_section.get("stale_reads", False))
     # Warm the probe (~0.5s of subprocesses) off-thread so the first prompt build finds it cached.
     if agent._environment_probe:
         with suppress(Exception):
