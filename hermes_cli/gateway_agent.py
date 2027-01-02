@@ -31,6 +31,11 @@ logger = logging.getLogger(__name__)
 # How long a turn waits for its settlement after an interrupt (main: cli_chat_turn_mixin 10 s).
 INTERRUPT_SETTLE_SECONDS = 10.0
 _POLL = 0.1
+# A turn whose ``message.complete`` never reached this viewer (a lost subscription, or a
+# replay the client missed) left the CLI spinning on "Working…" until the next prompt.
+# After this much silence the pump asks the owner for the admission's receipt instead:
+# a terminal receipt settles the turn here (the same shape the replay-gap recovery returns).
+PUMP_SILENCE_RECHECK = 30.0
 # ``steer()`` / ``redirect()``'s reply when the owner consumed the text as a typed voice stop (TUI-26):
 # truthy, so a caller that only asks "taken?" never re-queues it.
 VOICE_STOPPED = "voice_stopped"
@@ -1146,17 +1151,42 @@ class GatewayAgent:
         pending = self._state().pending
         return "\n".join(pending_lines(pending)) if any(row["status"] == "unknown" for row in pending) else ""
 
+    def _receipt_if_settled(self, turn):
+        """The admission's receipt when the owner already settled it, else None.
+
+        Called after ``PUMP_SILENCE_RECHECK`` seconds without a frame: a terminal receipt proves
+        the ``message.complete`` frame was lost, so the turn ends from the receipt instead of
+        leaving the spinner on. A live or unreadable admission keeps the pump waiting.
+        """
+        from hermes_cli.gateway_replay_gap import settled
+        try:
+            receipt = self.connection.call("prompt.receipt", session_id=turn.session_id,
+                                           admission_id=turn.admission, include_result=True, timeout=10)
+        except Exception:
+            return None
+        try:
+            return receipt if receipt and settled(receipt) else None
+        except Exception:
+            return None
+
     def _pump(self, stream_callback, starts, turn):
         """Dispatch frames until this admission's ``message.complete``; returns its payload, or the
         transport error (disconnect)."""
         events = self.connection.events
+        silent_since = time.monotonic()
         while self._owns(turn):
             if self._expired():
                 return {"status": "interrupted", "outcome": "cancelled", "_settle_timeout": True}
             try:
                 frame = events.get(timeout=_POLL)
             except queue.Empty:
+                if turn.admission and time.monotonic() - silent_since >= PUMP_SILENCE_RECHECK:
+                    silent_since = time.monotonic()
+                    receipt = self._receipt_if_settled(turn)
+                    if receipt is not None:
+                        return {"_receipt": receipt}
                 continue
+            silent_since = time.monotonic()
             if not self._owns(turn):
                 with events.mutex:  # the later turn's frame goes back where it was
                     events.queue.appendleft(frame)

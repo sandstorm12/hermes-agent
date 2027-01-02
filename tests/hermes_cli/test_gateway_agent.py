@@ -260,6 +260,48 @@ def test_other_admissions_frames_are_ignored(make_agent):
     assert deltas == ["ours"]
 
 
+def test_a_lost_message_complete_settles_from_the_receipt(make_agent, monkeypatch):
+    """A completion frame the viewer never got must not leave the turn spinning: after the
+    silence bound the pump reads the admission's receipt and ends the turn from it."""
+    from hermes_cli import gateway_agent
+    monkeypatch.setattr(gateway_agent, "PUMP_SILENCE_RECHECK", 0.2)
+    agent, client = make_agent(["wait"],
+                               result={"final_response": "recovered", "api_calls": 1, "completed": True,
+                                       "messages": [{"role": "assistant", "content": "recovered"}]},
+                               stream_delta_callback=lambda text: None)
+    result = agent.run_conversation("hi")
+    assert result["final_response"] == "recovered" and result["completed"] is True
+    assert "prompt.receipt" in dict(client.calls)
+
+
+def test_a_live_admission_keeps_the_pump_waiting(make_agent, monkeypatch):
+    """A receipt that says the turn is still running must not settle it early."""
+    from hermes_cli import gateway_agent
+    monkeypatch.setattr(gateway_agent, "PUMP_SILENCE_RECHECK", 0.15)
+    agent, client = make_agent([], result={"final_response": "late", "completed": True,
+                                           "messages": [{"role": "assistant", "content": "late"}]})
+    calls = client.calls
+
+    original = client.rpc
+
+    async def still_running(method, *, _timeout=None, **params):
+        if method == "prompt.receipt":
+            calls.append((method, params))
+            return {"admission_id": "adm-1", "status": "running"}
+        return await original(method, _timeout=_timeout, **params)
+
+    client.rpc = still_running
+    # No completion frame ever arrives: after a few rechecks, deliver it so the test ends.
+    import threading, time as _time
+    def deliver():
+        _time.sleep(0.5)
+        client.events.put_nowait(frame("message.complete", {"text": "late", "outcome": "completed"}))
+    threading.Thread(target=deliver, daemon=True).start()
+    result = agent.run_conversation("hi")
+    assert result["final_response"] == "late"
+    assert sum(1 for m, _ in calls if m == "prompt.receipt") >= 1
+
+
 def test_agent_print_routes_to_print_fn(make_agent):
     printed = []
     agent, _ = make_agent([frame("agent.print", {"text": "⚡ Interrupted during API call."}),
